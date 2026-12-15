@@ -2,7 +2,7 @@
 
 ## 0.1.6
 
-- Add the `share_with_workspace` option, which starts the runner with `--share` so workspace members and shared Spaces can start threads on it. It is off by default.
+- Add the `share_with_workspace` option, which starts the runner with `--share` so workspace members and shared Spaces can start threads on it. It is off by default. Use a workspace service-account key before turning it on, because other members' threads can read the Amp key.
 - Start when `remote_control_terminal` is off; the app previously exited during startup unless it was on.
 
 ## 0.1.5
