@@ -7,6 +7,7 @@ Amp Runner runs the Amp CLI on Home Assistant OS and registers it as a remote ru
 - `amp_api_key`: An Amp access token from [Amp security settings](https://ampcode.com/settings/security).
 - `runner_id`: The runner name shown in Amp. Defaults to `homeassistant`.
 - `remote_control_terminal`: Exposes terminal access through Amp remote control. Disabled by default.
+- `share_with_workspace`: Shares the runner with your Amp workspace, as `amp --no-tui --share` does, so every workspace member, and Spaces shared with the workspace, can start threads on it. Disabled by default. The workspace must allow members to share runners, or the app fails to start. See the security model before turning it on.
 - `screenshot_token`: Optional. A Home Assistant long-lived access token that `ha-screenshot` uses to open the frontend. Create it for a dedicated non-administrator user, because the token can do anything that user can do in Home Assistant.
 
 ## Security model
@@ -19,6 +20,7 @@ Amp Runner runs the Amp CLI on Home Assistant OS and registers it as a remote ru
 - The app installs conservative agent guidance as `/config/AGENTS.md` only when that file does not already exist.
 - The `manager` Supervisor role supports `ha-check`, `ha-info`, and guarded `ha-restart --confirm` commands, and lets the runner create backups. It also allows managing other apps, the host, and the app store, so treat the runner as an administrator of the Home Assistant installation.
 - Home Assistant API access lets the runner read entity state and call services through `http://supervisor/core/api/` with the token in `/run/amp-runner/supervisor-token`.
+- With `share_with_workspace` on, threads that other workspace members start get the same access as yours: read/write `/config`, including `secrets.yaml` and the credentials integrations store in `.storage`, the Supervisor `manager` role, and the Home Assistant API. Their threads are visible to the whole workspace. Turn the option off and restart the app to stop sharing; this does not undo changes those threads already made.
 
 ## Operation
 

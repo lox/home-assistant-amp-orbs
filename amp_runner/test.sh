@@ -24,6 +24,7 @@ abort "missing Home Assistant config mapping" unless mapping
 abort "config mapping must be read/write" unless mapping["read_only"] == false
 abort "API key must use the password schema" unless config.dig("schema", "amp_api_key") == "password"
 abort "screenshot token must use the optional password schema" unless config.dig("schema", "screenshot_token") == "password?"
+abort "workspace sharing must be an option that defaults to off" unless config.dig("schema", "share_with_workspace") == "bool" && config.dig("options", "share_with_workspace") == false
 ' "${app_dir}/config.yaml"
 
 scripts=(

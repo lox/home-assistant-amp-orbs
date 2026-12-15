@@ -41,7 +41,9 @@ screenshot_token="$(jq -r '.screenshot_token // ""' "${options_file}")"
 unset screenshot_token
 
 runner_id="$(jq -er '.runner_id | select(type == "string" and test("^[a-zA-Z0-9][a-zA-Z0-9.-]*$"))' "${options_file}")"
-remote_control_terminal="$(jq -er '.remote_control_terminal | select(type == "boolean")' "${options_file}")"
+# jq -e exits 1 for false, which would stop the app under set -e, so compare instead.
+remote_control_terminal="$(jq -r '.remote_control_terminal == true' "${options_file}")"
+share_with_workspace="$(jq -r '.share_with_workspace == true' "${options_file}")"
 
 if [[ ! -x "${AMP_HOME}/bin/amp" ]]; then
 	echo "Amp Runner: installing Amp CLI"
@@ -65,6 +67,10 @@ args=(
 
 if [[ "${remote_control_terminal}" == true ]]; then
 	args+=(--remote-control-terminal)
+fi
+
+if [[ "${share_with_workspace}" == true ]]; then
+	args+=(--share)
 fi
 
 echo "Amp Runner: starting ${runner_id} with read/write Home Assistant configuration"
