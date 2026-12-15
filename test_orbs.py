@@ -1,0 +1,104 @@
+"""Exercise the dispatch hook over a local Supervisor socket without Amp or HA."""
+
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler
+import json
+from pathlib import Path
+from socketserver import UnixStreamServer
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+import unittest
+
+
+class SupervisorHandler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def ok(self, data=None):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps({'result': 'ok', 'data': data}).encode())
+
+    def do_GET(self):
+        if self.path == '/addons/self/info':
+            self.ok({'slug': 'local_orb_provider', 'options': {'provider_token': 'fake-provider'}})
+        elif self.path == '/addons/local_orb_worker/info':
+            self.ok(self.server.worker)
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        action = self.path.removeprefix('/addons/local_orb_worker/')
+        body = self.rfile.read(int(self.headers['Content-Length']))
+        self.server.posts.append((action, body))
+        if action == 'stdin' and self.server.fail_stdin:
+            self.send_error(503)
+            return
+        if action in ('start', 'stop'):
+            self.server.worker['state'] = 'started' if action == 'start' else 'stopped'
+        self.ok()
+
+
+class Lifecycle(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.data = Path(tmp.name)
+        self.server = UnixStreamServer(str(self.data / 'socket'), SupervisorHandler)
+        self.server.worker = dict(state='stopped', stdin=True, protected=True,
+                                  hassio_api=False, homeassistant_api=False)
+        self.server.posts = []
+        self.server.fail_stdin = False
+        self.addCleanup(self.server.server_close)
+        Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(self.server.shutdown)
+
+    def job(self, op, orb='first', token='fake-thread'):
+        result = subprocess.run([
+            sys.executable, '-B', '-c',
+            'from orb_provider.dispatch import main, Path; import sys; main(Path(sys.argv[1]))',
+            str(self.data),
+        ], env=dict(SUPERVISOR_SOCKET=self.server.server_address, ORB_OPERATION=op,
+                    ORB_ID=orb, ORB_TOKEN=token, AMP_ORB_PROVIDER_TOKEN='fake-provider'),
+            capture_output=True, text=True, timeout=5)
+        for secret in ('fake-provider', token):
+            self.assertNotIn(secret, result.stdout + result.stderr)
+            for path in self.data.glob('slot.*'):
+                self.assertNotIn(secret, path.read_text())
+        return result
+
+    def test_cold_resume_and_late_delete(self):
+        for op in ('spawn', 'spawn', 'pause', 'pause', 'spawn', 'delete', 'delete'):
+            self.job(op).check_returncode()
+        cycle = [('stop', b''), ('start', b''), ('stdin', b'fake-thread'), ('stop', b'')]
+        self.assertEqual(self.server.posts, cycle * 2)
+        self.job('spawn', 'second').check_returncode()
+        self.job('delete').check_returncode()
+        self.assertEqual(self.server.worker['state'], 'started')
+
+    def test_parallel_spawns(self):
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda orb: self.job('spawn', orb), ['a', 'b']))
+        self.assertEqual(sorted(r.returncode for r in results), [0, 1])
+        self.assertIn('Worker busy', ''.join(r.stderr for r in results))
+        self.assertEqual(self.server.posts, [('stop', b''), ('start', b''), ('stdin', b'fake-thread')])
+
+    def test_failed_handoff_and_replacement(self):
+        self.server.fail_stdin = True
+        self.assertIn('503', self.job('spawn').stderr)
+        self.assertEqual(self.server.worker['state'], 'stopped')
+        self.server.fail_stdin = False
+        self.job('spawn').check_returncode()
+        self.job('spawn', token='replacement').check_returncode()
+        self.assertEqual(self.server.posts[-3:], [('stop', b''), ('start', b''), ('stdin', b'replacement')])
+
+    def test_reject_unsafe_worker(self):
+        self.job('spawn').check_returncode()
+        self.server.posts.clear()
+        self.server.worker['hassio_api'] = True
+        self.assertNotEqual(self.job('spawn').returncode, 0)
+        self.assertEqual(self.server.posts, [])
+        self.job('delete').check_returncode()
+        self.assertEqual(self.server.posts, [('stop', b'')])
