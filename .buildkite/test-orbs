@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+docker buildx build orb_provider
+docker buildx build --load -t orb-worker-test orb_worker
+
+# Exercise the image's real privilege drop and stdin handoff, offline.
+tmp=$(mktemp -d)
+worker=$(docker create --pull=never -i --network none -e AMP_ORB_PROVIDER_TOKEN=provider-sentinel \
+    -e SUPERVISOR_TOKEN=supervisor-sentinel -e AMP_API_KEY=account-sentinel orb-worker-test)
+trap 'docker rm -f "$worker"; rm -rf "$tmp"' EXIT
+mkdir "$tmp/data"
+echo '{}' > "$tmp/data/options.json"
+touch "$tmp/data/.previous"
+cat > "$tmp/amp" <<'EOF'
+#!/bin/bash
+set -eu
+[[ $* == 'orb bootstrap' && $USER == user && $HOME == /home/user && $EUID != 0 ]]
+[[ $ORB_TOKEN == thread-sentinel && ! -e /data/.previous && ! -e /config ]]
+[[ -z ${SUPERVISOR_TOKEN-}${AMP_ORB_PROVIDER_TOKEN-}${AMP_API_KEY-} ]]
+sudo -n true
+echo 'worker handoff passed'
+EOF
+chmod +x "$tmp/amp"
+docker cp "$tmp/amp" "$worker:/usr/local/bin/amp"
+docker cp "$tmp/data" "$worker:/data"
+echo thread-sentinel | docker start -ai "$worker" | grep -Fx 'worker handoff passed'

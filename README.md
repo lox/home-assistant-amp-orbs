@@ -11,3 +11,7 @@ Run an [Amp](https://ampcode.com) runner directly on Home Assistant OS with cont
 5. Start the app and select its runner ID when creating an Amp thread.
 
 See [the app documentation](amp_runner/DOCS.md) for the security model and operating guidance.
+
+## Experimental self-hosted orbs
+
+The [provider and worker prototype](orb_provider/DOCS.md) runs one disposable orb at a time without an Amp account key. It does not mount the live Home Assistant configuration or replace Amp Runner.

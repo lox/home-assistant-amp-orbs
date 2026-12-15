@@ -6,10 +6,19 @@ steps:
     key: validate
     plugins:
       - mise#v1.1.6: ~
-    command: ./amp_runner/test.sh
+    commands:
+      - ./amp_runner/test.sh
+      - shellcheck orb_worker/run.sh .buildkite/test-orbs
+      - python3 -B -m unittest -v test_orbs
     timeout_in_minutes: 5
 
-  # Each architecture builds natively. Pull requests only build amd64 and push nothing.
+  - label: ":test_tube: Test experimental orb apps on ARM64"
+    agents:
+      queue: linux-arm64-small
+    command: .buildkite/test-orbs
+    timeout_in_minutes: 15
+
+  # Pull requests only build the existing runner for amd64 and push nothing.
   - label: ":docker: Build amd64 image"
     key: build-amd64
     command: .buildkite/build-image amd64
