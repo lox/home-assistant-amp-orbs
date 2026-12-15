@@ -8,6 +8,8 @@ import json
 import os
 from pathlib import Path
 import socket
+import sys
+import time
 
 
 class Supervisor(http.client.HTTPConnection):
@@ -17,8 +19,8 @@ class Supervisor(http.client.HTTPConnection):
         self.sock.connect(os.environ['SUPERVISOR_SOCKET'])
 
 
-def request(path, body=None):
-    conn = Supervisor('supervisor', timeout=40)
+def request(path, body=None, timeout=40):
+    conn = Supervisor('supervisor', timeout=timeout)
     try:
         conn.request('GET' if body is None else 'POST', '/addons/' + path, body)
         response = conn.getresponse()
@@ -81,7 +83,16 @@ def dispatch(data):
         pending.write_text(json.dumps(job))
         pending.replace(slot)
     except BaseException:
-        request(worker + 'stop', b'')
+        # Supervisor can keep the job lock after a client timeout.
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            try:
+                request(worker + 'stop', b'', timeout=max(1, deadline - time.monotonic()))
+                break
+            except (SystemExit, OSError, http.client.HTTPException, ValueError):
+                time.sleep(1)
+        else:
+            print('Rollback failed; check the worker manually', file=sys.stderr)
         raise
 
 

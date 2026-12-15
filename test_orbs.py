@@ -23,7 +23,7 @@ class SupervisorHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == '/addons/self/info':
-            self.ok({'slug': 'local_orb_provider', 'options': {'provider_token': 'fake-provider'}})
+            self.ok({'slug': 'local_orb_provider', 'options': {}})
         elif self.path == '/addons/local_orb_worker/info':
             self.ok(self.server.worker)
         else:
@@ -35,6 +35,14 @@ class SupervisorHandler(BaseHTTPRequestHandler):
         self.server.posts.append((action, body))
         if action == 'stdin' and self.server.fail_stdin:
             self.send_error(503)
+            return
+        if action == 'start' and self.server.lose_start_response:
+            self.server.worker['state'] = 'started'
+            self.send_error(504)
+            return
+        if action == 'stop' and self.server.lose_start_response and self.server.worker['state'] == 'started':
+            self.server.lose_start_response = False
+            self.send_error(409)
             return
         if action in ('start', 'stop'):
             self.server.worker['state'] = 'started' if action == 'start' else 'stopped'
@@ -51,6 +59,7 @@ class Lifecycle(unittest.TestCase):
                                   hassio_api=False, homeassistant_api=False)
         self.server.posts = []
         self.server.fail_stdin = False
+        self.server.lose_start_response = False
         self.addCleanup(self.server.server_close)
         Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
         self.addCleanup(self.server.shutdown)
@@ -68,6 +77,29 @@ class Lifecycle(unittest.TestCase):
             for path in self.data.glob('slot.*'):
                 self.assertNotIn(secret, path.read_text())
         return result
+
+    def test_provider_stdin(self):
+        amp = self.data / 'amp'
+        amp.write_text('''#!/bin/sh
+test "$*" = 'orb provider /opt/provider/dispatch.py' || exit 2
+test "$AMP_ORB_PROVIDER_TOKEN" = aop_live_sentinel || exit 3
+test /dev/stdin -ef /dev/null || exit 4
+echo connected
+''')
+        amp.chmod(0o700)
+        for token in ('', 'account-sentinel', 'aop_live_sentinel'):
+            result = subprocess.run([sys.executable, 'orb_provider/run.py'],
+                                    env=dict(SUPERVISOR_SOCKET=self.server.server_address, PATH=str(self.data)),
+                                    input=token + '\n', capture_output=True, text=True, timeout=5)
+            self.assertNotIn('sentinel', result.stdout + result.stderr)
+            self.assertEqual(result.returncode, 0 if token == 'aop_live_sentinel' else 1)
+        self.assertIn('connected', result.stdout)
+
+    def test_busy_rollback_keeps_original_error(self):
+        self.server.lose_start_response = True
+        self.assertIn('504', self.job('spawn').stderr)
+        self.assertEqual(self.server.worker['state'], 'stopped')
+        self.assertEqual([action for action, _ in self.server.posts], ['stop', 'start', 'stop', 'stop'])
 
     def test_cold_resume_and_late_delete(self):
         for op in ('spawn', 'spawn', 'pause', 'pause', 'spawn', 'delete', 'delete'):
