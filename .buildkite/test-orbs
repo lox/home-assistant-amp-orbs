@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-docker build -t orb-provider-test orb_provider
-docker build -t orb-worker-test orb_worker
+docker buildx build orb_provider
+docker buildx build --load -t orb-worker-test orb_worker
 
 # Exercise the image's real privilege drop and stdin handoff, offline.
 tmp=$(mktemp -d)
-worker=$(docker create -i --network none -e AMP_ORB_PROVIDER_TOKEN=provider-sentinel \
+worker=$(docker create --pull=never -i --network none -e AMP_ORB_PROVIDER_TOKEN=provider-sentinel \
     -e SUPERVISOR_TOKEN=supervisor-sentinel -e AMP_API_KEY=account-sentinel orb-worker-test)
 trap 'docker rm -f "$worker"; rm -rf "$tmp"' EXIT
 mkdir "$tmp/data"
