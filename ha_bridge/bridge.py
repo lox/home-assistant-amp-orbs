@@ -106,7 +106,7 @@ async def signing_keys():
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as client:
         async with client.get(ISSUER + '/jwks.json', allow_redirects=False) as response:
             if response.status != 200:
-                raise web.HTTPServiceUnavailable()
+                raise aiohttp.ClientError('Signing keys unavailable')
             jwks = jwt.PyJWKSet.from_dict(await response.json())
             return {k.key_id: k.key for k in jwks.keys if k.algorithm_name == 'RS256'}
 
@@ -145,9 +145,11 @@ def application(workspace, audience, socket_path):
             if time.monotonic() >= refresh:
                 try:
                     keys = await signing_keys()
-                    refresh = time.monotonic() + 300
                 except (aiohttp.ClientError, TimeoutError, ValueError, jwt.PyJWTError):
-                    raise web.HTTPServiceUnavailable() from None
+                    keys = {}
+                refresh = time.monotonic() + (300 if keys else 5)
+            if not keys:
+                raise web.HTTPServiceUnavailable()
         try:
             value = f'{target:g}' if writing else ''
             if writing and socket_path:

@@ -120,6 +120,14 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
             await slow
         self.assertEqual(slow.result().status, 200)
 
+    async def test_key_outage_shares_retry_deadline(self):
+        with patch.object(bridge, 'signing_keys', side_effect=TimeoutError) as fetch:
+            responses = await asyncio.gather(*(
+                self.client.get('/hvac', ssl=False, headers=self.auth()) for _ in range(6)))
+            self.assertEqual([r.status for r in responses], [503] * 6)
+            fetch.assert_awaited_once()
+        self.assertEqual(self.calls, [])
+
     async def test_access_boundary(self):
         now = int(time.time())
         for changes in [dict(live=False), dict(workspace_id='other'), dict(workspace_id=None), dict(thread_id=None),
