@@ -1,5 +1,5 @@
 name: Amp Orb Worker
-version: 0.0.1
+version: 0.0.2
 slug: orb_worker
 description: Disposable worker for Amp Orb Provider, without Home Assistant configuration access
 stage: experimental
@@ -8,5 +8,7 @@ boot: manual_only
 stdin: true
 supervisor_api_tcp: false
 backup_exclude: ['*']
-options: {}
-schema: {}
+options:
+  bridge_pin: ''
+schema:
+  bridge_pin: str?

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+docker buildx build --load -t ha-bridge-test ha_bridge
+tar cf - test_bridge.py ha_bridge/bridge.py | docker run --rm -i --network none --entrypoint sh ha-bridge-test \
+    -c 'tar xf - && python -B -m unittest -v test_bridge'
 docker buildx build orb_provider
 docker buildx build --load -t orb-worker-test orb_worker
 

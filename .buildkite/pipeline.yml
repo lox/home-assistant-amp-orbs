@@ -8,7 +8,7 @@ steps:
       - mise#v1.1.6: ~
     commands:
       - ./amp_runner/test.sh
-      - shellcheck orb_worker/run.sh .buildkite/test-orbs
+      - shellcheck orb_worker/run.sh orb_worker/ha .buildkite/test-orbs
       - python3 -B -m unittest -v test_orbs
     timeout_in_minutes: 5
 

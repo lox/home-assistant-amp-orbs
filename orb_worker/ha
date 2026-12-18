@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set +x
+set -euo pipefail
+
+suffix=''
+case ${1-}:$# in
+    temperature:1|weather:1|hvac:1) args=() ;;
+    set-day:[23]|set-night:[23])
+        if (( $# == 3 )); then
+            [[ $3 == --live ]] || { echo 'Expected --live' >&2; exit 2; }
+            suffix=:live
+        fi
+        [[ $2 =~ ^((1[89]|2[0-7])(\.5)?|28)$ ]] || { echo 'Use 18 to 28 °C in 0.5 steps (e.g. 21 or 21.5)' >&2; exit 2; }
+        args=(--data-raw "$2") ;;
+    *) echo 'Usage: ha temperature | weather | hvac | set-day °C [--live] | set-night °C [--live] (heating and cooling)' >&2; exit 2 ;;
+esac
+
+pin=$(< /etc/amp-bridge-pin)
+[[ $pin =~ ^sha256//[A-Za-z0-9+/]{43}=$ ]] || { echo 'Configure bridge_pin in Amp Orb Worker' >&2; exit 1; }
+token=$(amp orb id-token --audience "urn:amp-ha:$pin:$1:${2-}$suffix" --ttl-seconds 60)
+# The public key pin authenticates the self-signed certificate. Keep the JWT out of argv.
+printf 'Authorization: Bearer %s\n' "$token" | curl -q -ksS --fail --noproxy '*' \
+    --pinnedpubkey "$pin" --max-time 25 -H @- "${args[@]}" "https://ab052016-ha-bridge:8443/$1"
+echo

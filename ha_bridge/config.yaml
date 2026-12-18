@@ -1,0 +1,16 @@
+name: Amp HA Bridge
+version: 0.0.1
+slug: ha_bridge
+description: Workspace climate readings and main house day and night comfort targets
+stage: experimental
+arch: [aarch64, amd64]
+boot: manual
+homeassistant_api: true
+supervisor_api_tcp: false
+backup_exclude: ['bridge.key']
+options:
+  workspace_id: ''
+  live: false
+schema:
+  workspace_id: str
+  live: bool

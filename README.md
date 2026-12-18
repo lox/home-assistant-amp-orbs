@@ -15,3 +15,5 @@ See [the app documentation](amp_runner/DOCS.md) for the security model and opera
 ## Experimental self-hosted orbs
 
 The [provider and worker prototype](orb_provider/DOCS.md) runs one disposable orb at a time without an Amp account key. It does not mount the live Home Assistant configuration or replace Amp Runner.
+
+The optional [Amp HA Bridge](ha_bridge/DOCS.md) lets threads in one workspace read Wandi temperatures and adjust the main house day and night comfort targets. It starts with simulated data. Only the bridge needs Home Assistant API access for this feature.

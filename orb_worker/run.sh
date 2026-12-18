@@ -6,6 +6,7 @@ if (( EUID == 0 )); then
     [[ $0 == /usr/local/bin/orb-worker ]]
     test -f /data/options.json
     find /data -mindepth 1 -maxdepth 1 ! -name options.json -exec rm -rf -- {} +
+    jq -r '.bridge_pin // ""' /data/options.json > /etc/amp-bridge-pin
     exec setpriv --reuid=user --regid=user --init-groups --reset-env "$0"
 fi
 
