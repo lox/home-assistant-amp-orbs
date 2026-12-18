@@ -24,12 +24,14 @@ case ${0##*/} in
 esac
 
 request() {
-    sudo -n /usr/bin/curl -q --globoff --fail --silent --show-error --max-time 660 --noproxy '*' \
+    sudo -n /usr/bin/curl -q --globoff --silent --show-error --max-time 660 --noproxy '*' \
         --unix-socket /run/amp-supervisor.sock "http://supervisor/core/$path" "$@"
 }
 
 if [[ $path == api/* ]]; then
-    request "$@"
+    request --fail "$@"
 else
-    request "$@" | jq -se 'if length == 1 and .[0].result == "ok" then .[0] else error("Supervisor rejected request") end'
+    request --fail-with-body "$@" | jq -se '
+        if length == 1 and .[0].result == "ok" then .[0]
+        else error(.[0].message // "Supervisor rejected request") end'
 fi

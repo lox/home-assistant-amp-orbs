@@ -18,11 +18,13 @@ class Supervisor(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
         calls.append((self.command, self.path, body))
         result = {'result': 'ok', 'data': {}}
+        status = 200
         if self.path == '/core/check' and sum(path == '/core/check' for _, path, _ in calls) == 1:
-            result = {'result': 'error'}
+            status = 400
+            result = {'result': 'error', 'message': 'Invalid configuration at line 42'}
         if self.path.startswith('/core/api/history/'):
             result = [[{'state': '37'}]]
-        self.send_response(200)
+        self.send_response(status)
         self.end_headers()
         self.wfile.write(json.dumps(result).encode())
 
@@ -46,7 +48,8 @@ ha-info
 ha-api '/history/period?filter_entity_id=sensor.soil' | jq -e '.[0][0].state == "37"'
 echo '{}' | ha-api /services/test/example -
 if ha-restart; then exit 1; fi
-if ha-restart --confirm; then exit 1; fi
+if reason=$(ha-restart --confirm 2>&1 >/dev/null); then exit 1; fi
+[[ $reason == *'Invalid configuration at line 42'* ]]
 ha-restart --confirm
 ''')
 amp.chmod(0o755)

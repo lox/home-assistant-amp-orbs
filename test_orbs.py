@@ -39,6 +39,9 @@ class SupervisorHandler(BaseHTTPRequestHandler):
         self.server.destinations.append(slug)
         body = self.rfile.read(int(self.headers['Content-Length']))
         self.server.posts.append((action, body))
+        if action == 'stop' and self.server.stop_locked:
+            self.send_error(409)
+            return
         if action == 'stdin' and self.server.fail_stdin:
             self.send_error(503)
             return
@@ -66,7 +69,8 @@ class Lifecycle(unittest.TestCase):
         self.server.admin = dict(self.server.worker, hassio_api=True, homeassistant_api=True,
                                  hassio_role='homeassistant')
         self.server.options = {}
-        self.server.installed = []
+        self.server.installed = [{'slug': 'local_orb_worker'}, {'slug': 'local_orb_admin'}]
+        self.server.stop_locked = False
         self.server.destinations = []
         self.server.posts = []
         self.server.fail_stdin = False
@@ -115,6 +119,36 @@ class Lifecycle(unittest.TestCase):
         self.job('pause', 'second').check_returncode()
         self.assertEqual(self.server.destinations, ['local_orb_worker'] * 4 + ['local_orb_admin'] * 4)
         self.assertEqual(self.server.admin['state'], 'stopped')
+
+    def test_upgrade_retry_keeps_running_worker(self):
+        self.job('spawn').check_returncode()
+        slot = self.data / 'slot.json'
+        old = json.loads(slot.read_text())
+        del old['admin']
+        slot.write_text(json.dumps(old))
+        self.server.posts.clear()
+        self.job('spawn').check_returncode()
+        self.assertEqual(self.server.posts, [])
+
+    def test_handoff_requires_acknowledged_stop(self):
+        slot = self.data / 'slot.json'
+        slot.write_text('{"orb":"first","admin":true}')
+        self.server.stop_locked = True
+        self.assertIn('409', self.job('spawn', 'second').stderr)
+        self.assertEqual(json.loads(slot.read_text())['orb'], 'first')
+        self.server.stop_locked = False
+        self.job('spawn', 'second').check_returncode()
+        self.assertEqual(self.server.destinations, ['local_orb_admin'] * 2 + ['local_orb_worker'] * 3)
+
+    def test_uninstalled_admin_allows_cleanup_and_handoff(self):
+        self.server.installed = [{'slug': 'local_orb_worker'}]
+        slot = self.data / 'slot.json'
+        for op in ('delete', 'spawn'):
+            slot.write_text('{"orb":"first","admin":true}')
+            self.job(op).check_returncode()
+            if op == 'delete':
+                self.assertFalse(slot.exists())
+        self.assertEqual(self.server.destinations, ['local_orb_worker'] * 3)
 
     def test_provider_stdin(self):
         amp = self.data / 'amp'

@@ -51,23 +51,28 @@ def dispatch(data):
         raise SystemExit('Unexpected provider slug')
     prefix = slug.removesuffix('_orb_provider')
     # Only spawn has ORB_TYPE. Old slots always refer to the ordinary worker.
-    previous = owner.get('admin', False)
-    worker = prefix + ('_orb_admin/' if previous else '_orb_worker/')
-    if operation != 'spawn':
-        # Always allow cleanup, even after a change to the worker permissions.
-        request(worker + 'stop', b'')
-        slot.unlink()
-        return
-
-    admin = os.environ.get('ORB_TYPE') == 'ha-admin'
-    if admin:
-        if provider['options'].get('allow_ha_admin') is not True:
-            raise SystemExit('Home Assistant admin dispatch is disabled')
-        if any(app['slug'].endswith('_amp_runner') for app in request('')['addons']):
+    admin = operation == 'spawn' and os.environ.get('ORB_TYPE') == 'ha-admin'
+    if admin and provider['options'].get('allow_ha_admin') is not True:
+        raise SystemExit('Home Assistant admin dispatch is disabled')
+    if owner:
+        owner.setdefault('admin', False)
+    release = operation != 'spawn' or (owner and owner['admin'] != admin)
+    if admin or release:
+        installed = {app['slug'] for app in request('')['addons']}
+        if admin and any(name.endswith('_amp_runner') for name in installed):
             raise SystemExit('Retire Amp Runner and revoke its key before admin dispatch')
-    if owner and previous != admin:
-        if request(worker + 'info')['state'] != 'stopped':
-            raise SystemExit('Worker busy; pause the active orb first')
+    if release:
+        previous = prefix + ('_orb_admin' if owner['admin'] else '_orb_worker')
+        if previous in installed:
+            if operation == 'spawn' and request(previous + '/info')['state'] != 'stopped':
+                raise SystemExit('Worker busy; pause the active orb first')
+            # A pending start can still report stopped. Require Supervisor's job lock.
+            request(previous + '/stop', b'')
+        slot.unlink()
+        if operation != 'spawn':
+            return
+        owner = {}
+
     worker = prefix + ('_orb_admin/' if admin else '_orb_worker/')
     info = request(worker + 'info')
     if not info['stdin'] or not info['protected'] or info['docker_api']:
