@@ -1,5 +1,5 @@
 name: Amp Runner
-version: 0.1.5
+version: 0.1.6
 slug: amp_runner
 description: Run Amp against the live Home Assistant configuration
 url: https://github.com/lox/home-assistant-amp-runner/tree/main/amp_runner
@@ -22,9 +22,11 @@ options:
   amp_api_key: ""
   runner_id: homeassistant
   remote_control_terminal: false
+  share_with_workspace: false
   screenshot_token: ""
 schema:
   amp_api_key: password
   runner_id: match(^[a-zA-Z0-9][a-zA-Z0-9.-]*$)
   remote_control_terminal: bool
+  share_with_workspace: bool
   screenshot_token: password?
