@@ -2,6 +2,8 @@
 set -euo pipefail
 
 docker buildx build orb_provider
+docker buildx build --load -t orb-admin-test orb_admin
+docker run --rm -i --network none --entrypoint python3 orb-admin-test - < .buildkite/test-admin.py
 docker buildx build --load -t orb-worker-test orb_worker
 
 # Exercise the image's real privilege drop and stdin handoff, offline.

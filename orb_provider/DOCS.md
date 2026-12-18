@@ -8,6 +8,10 @@ Test [self-hosted orbs](https://ampcode.com/docs/orbs/self-hosted) on a spare Ho
 - The provider holds a long-lived provider token in memory and has Supervisor `manager` access. Treat it as an administrator. Trust every app with manager access, including Amp Runner: managers can control other apps. Never share a privileged runner alongside this test.
 - The worker has no `/config` mapping, Home Assistant API permission or Supervisor manager role. It does have passwordless sudo inside its container, normal app networking (including LAN reachability), and its own Supervisor socket with basic app access. This is not a sandbox for untrusted workloads. Check Amp secrets, repository setup and integrations before choosing a provider. A workspace provider is available to workspace members.
 
+## Optional Home Assistant access
+
+Leave `allow_ha_admin` off for ordinary use. Only the `ha-admin` orb type with this option enabled can start the separate [admin worker](../orb_admin/DOCS.md). Follow its migration instructions before enabling it. Both workers share one slot. Disabling the option blocks future admin starts, but does not stop an active worker.
+
 ## Smoke test
 
 1. Install **Amp Orb Worker** and **Amp Orb Provider** from the same repository in Settings → Apps. Leave both on manual start, with watchdog off. Do not start the worker yourself.
@@ -35,4 +39,4 @@ To roll back, delete the test thread while the provider is online, stop both app
 
 ## Offline checks
 
-Run `python3 -B -m unittest -v test_orbs` from the repository root for fake Supervisor lifecycle tests. Run `.buildkite/test-orbs` with Docker to build both images and exercise the worker with a fake Amp executable and no network. Neither test requires Amp credentials.
+Run `python3 -B -m unittest -v test_orbs` from the repository root for fake Supervisor lifecycle tests. Run `.buildkite/test-orbs` with Docker to build all three images and exercise both workers with a fake Amp executable and no network. Neither test requires Amp credentials.

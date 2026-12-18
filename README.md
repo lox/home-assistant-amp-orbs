@@ -14,4 +14,4 @@ See [the app documentation](amp_runner/DOCS.md) for the security model and opera
 
 ## Experimental self-hosted orbs
 
-The [provider and worker prototype](orb_provider/DOCS.md) runs one disposable orb at a time without an Amp account key. It does not mount the live Home Assistant configuration or replace Amp Runner.
+The [provider](orb_provider/DOCS.md) runs one disposable orb at a time without an Amp account key. The ordinary worker has no live configuration mount. To replace Amp Runner, the optional [Home Assistant admin worker](orb_admin/DOCS.md) gives trusted workspace members write access to `/config` and control of Core. Admin dispatch is off by default.
