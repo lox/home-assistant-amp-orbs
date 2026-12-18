@@ -23,14 +23,20 @@ class SupervisorHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == '/addons/self/info':
-            self.ok({'slug': 'local_orb_provider', 'options': {}})
+            self.ok({'slug': 'local_orb_provider', 'options': self.server.options})
+        elif self.path == '/addons':
+            self.ok({'addons': self.server.installed})
+        elif self.path == '/addons/local_orb_admin/info':
+            self.ok(self.server.admin)
         elif self.path == '/addons/local_orb_worker/info':
             self.ok(self.server.worker)
         else:
             self.send_error(404)
 
     def do_POST(self):
-        action = self.path.removeprefix('/addons/local_orb_worker/')
+        _, _, slug, action = self.path.split('/')
+        worker = {'local_orb_worker': self.server.worker, 'local_orb_admin': self.server.admin}[slug]
+        self.server.destinations.append(slug)
         body = self.rfile.read(int(self.headers['Content-Length']))
         self.server.posts.append((action, body))
         if action == 'stdin' and self.server.fail_stdin:
@@ -45,7 +51,7 @@ class SupervisorHandler(BaseHTTPRequestHandler):
             self.send_error(409)
             return
         if action in ('start', 'stop'):
-            self.server.worker['state'] = 'started' if action == 'start' else 'stopped'
+            worker['state'] = 'started' if action == 'start' else 'stopped'
         self.ok()
 
 
@@ -55,8 +61,13 @@ class Lifecycle(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.data = Path(tmp.name)
         self.server = UnixStreamServer(str(self.data / 'socket'), SupervisorHandler)
-        self.server.worker = dict(state='stopped', stdin=True, protected=True,
+        self.server.worker = dict(state='stopped', stdin=True, protected=True, docker_api=False,
                                   hassio_api=False, homeassistant_api=False)
+        self.server.admin = dict(self.server.worker, hassio_api=True, homeassistant_api=True,
+                                 hassio_role='homeassistant')
+        self.server.options = {}
+        self.server.installed = []
+        self.server.destinations = []
         self.server.posts = []
         self.server.fail_stdin = False
         self.server.lose_start_response = False
@@ -64,12 +75,12 @@ class Lifecycle(unittest.TestCase):
         Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
         self.addCleanup(self.server.shutdown)
 
-    def job(self, op, orb='first', token='fake-thread'):
+    def job(self, op, orb='first', token='fake-thread', size=''):
         result = subprocess.run([
             sys.executable, '-B', '-c',
             'from orb_provider.dispatch import main, Path; import sys; main(Path(sys.argv[1]))',
             str(self.data),
-        ], env=dict(SUPERVISOR_SOCKET=self.server.server_address, ORB_OPERATION=op,
+        ], env=dict(SUPERVISOR_SOCKET=self.server.server_address, ORB_OPERATION=op, ORB_TYPE=size,
                     ORB_ID=orb, ORB_TOKEN=token, AMP_ORB_PROVIDER_TOKEN='fake-provider'),
             capture_output=True, text=True, timeout=5)
         for secret in ('fake-provider', token):
@@ -77,6 +88,33 @@ class Lifecycle(unittest.TestCase):
             for path in self.data.glob('slot.*'):
                 self.assertNotIn(secret, path.read_text())
         return result
+
+    def test_admin_requires_opt_in_and_retirement(self):
+        self.assertIn('disabled', self.job('spawn', size='ha-admin').stderr)
+        self.server.options['allow_ha_admin'] = True
+        self.server.installed = [{'slug': 'ab052016_amp_runner', 'state': 'stopped'}]
+        self.assertIn('Retire', self.job('spawn', size='ha-admin').stderr)
+        self.server.installed = []
+        for key, value in [('hassio_role', 'manager'), ('protected', False), ('docker_api', True),
+                           ('homeassistant_api', False), ('hassio_api', False)]:
+            original = self.server.admin[key]
+            self.server.admin[key] = value
+            self.assertNotEqual(self.job('spawn', size='ha-admin').returncode, 0)
+            self.server.admin[key] = original
+        self.assertEqual(self.server.posts, [])
+
+    def test_admin_slot_survives_option_change(self):
+        self.server.options['allow_ha_admin'] = True
+        self.job('spawn').check_returncode()
+        self.assertIn('busy', self.job('spawn', 'second', size='ha-admin').stderr)
+        self.job('pause').check_returncode()
+        self.job('spawn', 'second', size='ha-admin').check_returncode()
+        self.assertIn('busy', self.job('spawn').stderr)
+        self.job('delete').check_returncode()
+        self.server.options.clear()
+        self.job('pause', 'second').check_returncode()
+        self.assertEqual(self.server.destinations, ['local_orb_worker'] * 4 + ['local_orb_admin'] * 4)
+        self.assertEqual(self.server.admin['state'], 'stopped')
 
     def test_provider_stdin(self):
         amp = self.data / 'amp'

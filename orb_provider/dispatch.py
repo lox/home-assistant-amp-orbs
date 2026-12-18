@@ -22,7 +22,7 @@ class Supervisor(http.client.HTTPConnection):
 def request(path, body=None, timeout=40):
     conn = Supervisor('supervisor', timeout=timeout)
     try:
-        conn.request('GET' if body is None else 'POST', '/addons/' + path, body)
+        conn.request('GET' if body is None else 'POST', '/addons/' + path if path else '/addons', body)
         response = conn.getresponse()
         if response.status != 200:
             raise SystemExit(f'Supervisor {path}: HTTP {response.status}')
@@ -45,18 +45,37 @@ def dispatch(data):
     if operation != 'spawn' and owner.get('orb') != orb:
         return  # A late pause/delete must never stop a different thread.
 
-    slug = request('self/info')['slug']
+    provider = request('self/info')
+    slug = provider['slug']
     if not slug.endswith('_orb_provider'):
         raise SystemExit('Unexpected provider slug')
-    worker = slug.removesuffix('_orb_provider') + '_orb_worker/'
+    prefix = slug.removesuffix('_orb_provider')
+    # Only spawn has ORB_TYPE. Old slots always refer to the ordinary worker.
+    previous = owner.get('admin', False)
+    worker = prefix + ('_orb_admin/' if previous else '_orb_worker/')
     if operation != 'spawn':
         # Always allow cleanup, even after a change to the worker permissions.
         request(worker + 'stop', b'')
         slot.unlink()
         return
 
+    admin = os.environ.get('ORB_TYPE') == 'ha-admin'
+    if admin:
+        if provider['options'].get('allow_ha_admin') is not True:
+            raise SystemExit('Home Assistant admin dispatch is disabled')
+        if any(app['slug'].endswith('_amp_runner') for app in request('')['addons']):
+            raise SystemExit('Retire Amp Runner and revoke its key before admin dispatch')
+    if owner and previous != admin:
+        if request(worker + 'info')['state'] != 'stopped':
+            raise SystemExit('Worker busy; pause the active orb first')
+    worker = prefix + ('_orb_admin/' if admin else '_orb_worker/')
     info = request(worker + 'info')
-    if not info['stdin'] or not info['protected'] or info['hassio_api'] or info['homeassistant_api']:
+    if not info['stdin'] or not info['protected'] or info['docker_api']:
+        raise SystemExit('Expected a protected worker with stdin and no Docker API')
+    if admin:
+        if not info['hassio_api'] or not info['homeassistant_api'] or info['hassio_role'] != 'homeassistant':
+            raise SystemExit('Expected the Home Assistant Core worker')
+    elif info['hassio_api'] or info['homeassistant_api']:
         raise SystemExit('Expected the protected worker without HA API permissions')
     state = info['state']
     if state not in ('started', 'stopped', 'error'):
@@ -65,7 +84,7 @@ def dispatch(data):
     token = os.environ['ORB_TOKEN'].encode()
     if not token or b'\n' in token or b'\r' in token:
         raise SystemExit('Invalid bootstrap input')
-    job = {'orb': orb, 'digest': hashlib.sha256(token).hexdigest()}
+    job = {'orb': orb, 'admin': admin, 'digest': hashlib.sha256(token).hexdigest()}
     if state == 'started':
         if owner.get('orb') != orb:
             raise SystemExit('Worker busy; pause the active orb first')
@@ -75,7 +94,7 @@ def dispatch(data):
     # Recreate even an exited container. Never send a fresh token to an old process.
     request(worker + 'stop', b'')
     pending = data / 'slot.tmp'
-    pending.write_text(json.dumps({'orb': orb}))
+    pending.write_text(json.dumps({'orb': orb, 'admin': admin}))
     pending.replace(slot)
     try:
         request(worker + 'start', b'')

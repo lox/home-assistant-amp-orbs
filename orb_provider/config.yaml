@@ -1,5 +1,5 @@
 name: Amp Orb Provider
-version: 0.0.1
+version: 0.0.2
 slug: orb_provider
 description: Dispatch one disposable Amp orb to the companion worker
 stage: experimental
@@ -9,5 +9,7 @@ hassio_api: true
 hassio_role: manager
 supervisor_api_tcp: false
 stdin: true
-options: {}
-schema: {}
+options:
+  allow_ha_admin: false
+schema:
+  allow_ha_admin: bool

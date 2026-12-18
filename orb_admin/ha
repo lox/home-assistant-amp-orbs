@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+case ${0##*/} in
+    ha-info) path=info; set -- ;;
+    ha-check) path=check; set -- --request POST ;;
+    ha-restart)
+        [[ $# == 1 && $1 == --confirm ]] || { echo 'usage: ha-restart --confirm' >&2; exit 2; }
+        /usr/local/bin/ha-check >/dev/null
+        path=restart
+        set -- --json '{}' ;;
+    ha-api)
+        [[ ${1-} == /* && $1 != *..* && $# -le 2 ]] || { echo 'usage: ha-api /path [JSON or - for stdin]' >&2; exit 2; }
+        path=api$1
+        shift
+        if (( $# )); then
+            if [[ $1 == - ]]; then
+                set -- --json @-
+            else
+                set -- -H 'Content-Type: application/json' --data-raw "$1"
+            fi
+        fi ;;
+    *) echo 'Use ha-info, ha-check, ha-api or ha-restart --confirm' >&2; exit 2 ;;
+esac
+
+request() {
+    sudo -n /usr/bin/curl -q --globoff --fail --silent --show-error --max-time 660 --noproxy '*' \
+        --unix-socket /run/amp-supervisor.sock "http://supervisor/core/$path" "$@"
+}
+
+if [[ $path == api/* ]]; then
+    request "$@"
+else
+    request "$@" | jq -se 'if length == 1 and .[0].result == "ok" then .[0] else error("Supervisor rejected request") end'
+fi
