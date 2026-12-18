@@ -43,10 +43,12 @@ def identity(token, keys, workspace, audience):
     return claims
 
 
-async def call(session, path, payload=None):
+async def call(session, path, payload=None, *, optional=False):
     async with session.request('GET' if payload is None else 'POST',
                                'http://supervisor/core/api/' + path,
                                json=payload, allow_redirects=False) as response:
+        if optional and response.status == 404:
+            return None
         if response.status != 200:
             raise web.HTTPBadGateway()
         if payload is None:
@@ -80,15 +82,18 @@ async def climate(session, command, target):
                 raise web.HTTPBadGateway()
         return {command[4:] + '_target_c': target}
 
-    ac = await call(session, 'states/' + AC)
+    ac = await call(session, 'states/' + AC, optional=True)
     readings = {}
     for key, entity in [('day_target_c', TARGETS['set-day']), ('night_target_c', TARGETS['set-night']),
                         ('control_c', 'sensor.hvac_control_temperature'),
                         ('heat_below_c', 'sensor.hvac_heating_threshold'),
                         ('cool_above_c', 'sensor.hvac_cooling_threshold')]:
-        state = await call(session, 'states/' + entity)
-        available = state['state'] not in ('unknown', 'unavailable') and state['attributes'].get('unit_of_measurement') == '°C'
+        state = await call(session, 'states/' + entity, optional=True)
+        available = (state is not None and state['state'] not in ('unknown', 'unavailable')
+                     and state['attributes'].get('unit_of_measurement') == '°C')
         readings[key] = number(state['state']) if available else None
+    if ac is None:
+        return {**readings, 'mode': None, 'action': None, 'updated': None}
     mode = ac['state']
     action = ac['attributes'].get('hvac_action')
     return {**readings,
@@ -114,7 +119,9 @@ def application(workspace, audience, socket_path):
     refresh = 0
     used = {}
     demo = {'day_target_c': 23, 'night_target_c': 20.5}
-    lock = asyncio.Lock()
+    key_lock = asyncio.Lock()
+    write_lock = asyncio.Lock()
+    reads = asyncio.Semaphore(4)
 
     async def handle(request):
         nonlocal keys, refresh
@@ -134,22 +141,24 @@ def application(workspace, audience, socket_path):
             if raw not in VALUES:
                 raise web.HTTPBadRequest()
             target = VALUES[raw]
-        if lock.locked():
-            raise web.HTTPTooManyRequests()
-        async with lock:
+        async with key_lock:
             if time.monotonic() >= refresh:
                 try:
                     keys = await signing_keys()
                     refresh = time.monotonic() + 300
                 except (aiohttp.ClientError, TimeoutError, ValueError, jwt.PyJWTError):
                     raise web.HTTPServiceUnavailable() from None
-            try:
-                value = f'{target:g}' if writing else ''
-                if writing and socket_path:
-                    value += ':live'
-                claims = identity(auth[7:], keys, workspace, f'{audience}:{command}:{value}')
-            except (jwt.PyJWTError, ValueError, TypeError, OverflowError):
-                raise web.HTTPUnauthorized() from None
+        try:
+            value = f'{target:g}' if writing else ''
+            if writing and socket_path:
+                value += ':live'
+            claims = identity(auth[7:], keys, workspace, f'{audience}:{command}:{value}')
+        except (jwt.PyJWTError, ValueError, TypeError, OverflowError):
+            raise web.HTTPUnauthorized() from None
+        limit = write_lock if writing else reads
+        if limit.locked():
+            raise web.HTTPTooManyRequests()
+        async with limit:
             if writing:
                 now = time.time()
                 for key in [k for k, expiry in used.items() if expiry <= now]:

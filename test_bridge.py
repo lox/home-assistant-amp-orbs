@@ -1,5 +1,6 @@
 """Exercise signed requests over HTTPS and observe the Supervisor socket."""
 
+import asyncio
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
@@ -24,6 +25,10 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
         self.data = Path(self.enterContext(TemporaryDirectory()))
         self.socket = str(self.data / 'ha.sock')
         self.calls = []
+        self.errors = {}
+        self.delay = None
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
         self.targets = {'input_number.hvac_target_temp': 23, 'input_number.hvac_target_temp_night': 20.5}
         self.stuck = False
         self.enterContext(patch.object(bridge, 'signing_keys', return_value={'test': self.key.public_key()}))
@@ -47,6 +52,9 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
     async def supervisor(self, request):
         body = await request.json() if request.can_read_body else None
         self.calls.append((request.method, request.path, body))
+        if request.path == self.delay:
+            self.entered.set()
+            await self.release.wait()
         if body:
             if not self.stuck:
                 self.targets[body['entity_id']] = body['value']
@@ -55,6 +63,8 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
                   'sensor.hvac_control_temperature': '22.1', 'sensor.hvac_heating_threshold': '22',
                   'sensor.hvac_cooling_threshold': '24', **self.targets, 'climate.mitsubishi_msz_ln35': 'cool'}
         entity = request.path.split('/')[-1]
+        if entity in self.errors:
+            return web.Response(status=self.errors[entity])
         return web.json_response({'state': values[entity], 'last_updated': '2026-12-18T02:00:00Z',
                                   'attributes': {'unit_of_measurement': '°C', 'min': 18, 'max': 28, 'step': 0.5,
                                                  'private': 'hidden'}})
@@ -78,6 +88,37 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await r.json(), {'live': True, 'mode': 'cool', 'action': None,
                                          'day_target_c': 23, 'night_target_c': 20.5, 'control_c': 22.1,
                                          'heat_below_c': 22, 'cool_above_c': 24, 'updated': '2026-12-18T02:00:00Z'})
+
+    async def test_missing_summary_entities(self):
+        self.errors['sensor.hvac_heating_threshold'] = 404
+        r = await self.client.get('/hvac', ssl=False, headers=self.auth())
+        result = await r.json()
+        self.assertIsNone(result['heat_below_c'])
+        self.assertEqual(result['mode'], 'cool')
+        self.errors.update({'climate.mitsubishi_msz_ln35': 404, 'input_number.hvac_target_temp': 404})
+        result = await (await self.client.get('/hvac', ssl=False, headers=self.auth())).json()
+        self.assertIsNone(result['mode'])
+        self.assertIsNone(result['day_target_c'])
+        self.assertEqual(result['night_target_c'], 20.5)
+        r = await self.client.post('/set-day', data='22', headers=self.auth('set-day', 22), ssl=False)
+        self.assertEqual(r.status, 502)
+        self.assertFalse(any(method == 'POST' for method, _, _ in self.calls))
+        self.errors['sensor.hvac_heating_threshold'] = 503
+        self.assertEqual((await self.client.get('/hvac', ssl=False, headers=self.auth())).status, 502)
+
+    async def test_slow_read_does_not_block_other_commands(self):
+        self.delay = '/core/api/states/sensor.hvac_control_temperature'
+        slow = asyncio.create_task(self.client.get('/hvac', ssl=False, headers=self.auth()))
+        try:
+            await asyncio.wait_for(self.entered.wait(), 2)
+            r = await self.client.get('/weather', ssl=False, headers=self.auth('weather'))
+            self.assertEqual(r.status, 200)
+            r = await self.client.post('/set-day', data='22', headers=self.auth('set-day', 22), ssl=False)
+            self.assertEqual(r.status, 200)
+        finally:
+            self.release.set()
+            await slow
+        self.assertEqual(slow.result().status, 200)
 
     async def test_access_boundary(self):
         now = int(time.time())
