@@ -3,11 +3,9 @@ agents:
 
 steps:
   - label: ":house: Validate"
-    key: validate
     plugins:
       - mise#v1.1.6: ~
     commands:
-      - ./amp_runner/test.sh
       - shellcheck orb_worker/run.sh orb_admin/run.sh orb_admin/ha .buildkite/test-orbs
       - python3 -B -m unittest -v test_orbs
     timeout_in_minutes: 5
@@ -17,26 +15,3 @@ steps:
       queue: linux-arm64-small
     command: .buildkite/test-orbs
     timeout_in_minutes: 15
-
-  # Pull requests only build the existing runner for amd64 and push nothing.
-  - label: ":docker: Build amd64 image"
-    key: build-amd64
-    command: .buildkite/build-image amd64
-    timeout_in_minutes: 20
-
-  - label: ":docker: Build aarch64 image"
-    key: build-aarch64
-    if: build.branch == "main" && build.pull_request.id == null
-    agents:
-      queue: linux-arm64-small
-    command: .buildkite/build-image aarch64
-    timeout_in_minutes: 20
-
-  - label: ":package: Publish multi-arch image"
-    key: publish
-    depends_on: [validate, build-amd64, build-aarch64]
-    if: build.branch == "main" && build.pull_request.id == null
-    command: .buildkite/publish-image
-    concurrency: 1
-    concurrency_group: home-assistant-amp-runner-publish
-    timeout_in_minutes: 10

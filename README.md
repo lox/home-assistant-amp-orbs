@@ -1,17 +1,23 @@
-# Amp Runner for Home Assistant
+# Amp Orbs for Home Assistant
 
-Run an [Amp](https://ampcode.com) runner directly on Home Assistant OS with controlled read/write access to the live Home Assistant configuration.
+Run one disposable [self-hosted Amp orb](https://ampcode.com/docs/orbs/self-hosted) at a time on Home Assistant OS. These experimental apps build locally on installation and need no Amp account key.
 
-## Installation
+## New installations
 
 1. In Home Assistant, open **Settings → Apps → App store**.
-2. Add `https://github.com/lox/home-assistant-amp-runner` as a repository.
-3. Install **Amp Runner**.
-4. Add an Amp access token from [Amp security settings](https://ampcode.com/settings/security) to the app configuration.
-5. Start the app and select its runner ID when creating an Amp thread.
+2. Add `https://github.com/lox/home-assistant-amp-orbs` as a repository.
+3. Install **Amp Orb Provider** and [Amp Orb Worker](orb_worker/DOCS.md). Leave the worker stopped. Follow the [provider setup and smoke test](orb_provider/DOCS.md) to connect Amp. Re-enter the provider token after each provider restart.
 
-See [the app documentation](amp_runner/DOCS.md) for the security model and operating guidance.
+The ordinary worker can reach the LAN but has no live configuration mount. The optional [Home Assistant admin worker](orb_admin/DOCS.md) gives everyone who can select it control of Core and write access to `/config`, including secrets. Admin dispatch is off by default.
 
-## Experimental self-hosted orbs
+## Existing installations
 
-The [provider](orb_provider/DOCS.md) runs one disposable orb at a time without an Amp account key. The ordinary worker has no live configuration mount. To replace Amp Runner, the optional [Home Assistant admin worker](orb_admin/DOCS.md) gives trusted workspace members write access to `/config` and control of Core. Admin dispatch is off by default.
+**Keep the original repository entry** if you installed from `lox/home-assistant-amp-runner`. GitHub redirects fetches to the renamed repository. Home Assistant derives app IDs from the configured URL, so adding another URL creates a separate set of apps. Install all workers and the provider from the same entry.
+
+### Retire Amp Runner
+
+Removing the old app from the store does not uninstall it. Even if you only need standard orbs, the runner can still start at boot with an Amp account key, Supervisor manager access and writable `/config`.
+
+1. Verify a backup and independent admin access. Pause dependent schedules, let active jobs finish and save any work you need.
+2. Stop and uninstall **Amp Runner** including its data. Revoke its dedicated Amp and screenshot credentials. If a key was shared, move other consumers to replacement credentials before revoking it. Protect backups containing old credentials.
+3. Follow the [provider setup](orb_provider/DOCS.md) and test a standard orb. Only enable the [admin worker](orb_admin/DOCS.md) for trusted users who need live HA access. Update job routing and verify access before resuming schedules.

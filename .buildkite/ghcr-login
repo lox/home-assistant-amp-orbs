@@ -1,6 +1,0 @@
-#!/usr/bin/env bash
-# Logs Docker in to ghcr.io with the PAT in the Buildkite secret GHCR_PUSH_TOKEN
-# (classic, write:packages). GitHub App tokens cannot push user-owned packages.
-set -euo pipefail
-set +x
-buildkite-agent secret get GHCR_PUSH_TOKEN | docker login ghcr.io --username lox --password-stdin
