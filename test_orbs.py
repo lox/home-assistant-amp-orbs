@@ -79,19 +79,52 @@ class Lifecycle(unittest.TestCase):
         Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
         self.addCleanup(self.server.shutdown)
 
-    def job(self, op, orb='first', token='fake-thread', size=''):
+    def job(self, op, orb='first', token='fake-thread', size='standard'):
+        env = dict(SUPERVISOR_SOCKET=self.server.server_address, ORB_OPERATION=op,
+                   ORB_ID=orb, ORB_TOKEN=token, AMP_ORB_PROVIDER_TOKEN='fake-provider')
+        if op == 'spawn' and size is not None:
+            env['ORB_TYPE'] = size
         result = subprocess.run([
             sys.executable, '-B', '-c',
             'from orb_provider.dispatch import main, Path; import sys; main(Path(sys.argv[1]))',
             str(self.data),
-        ], env=dict(SUPERVISOR_SOCKET=self.server.server_address, ORB_OPERATION=op, ORB_TYPE=size,
-                    ORB_ID=orb, ORB_TOKEN=token, AMP_ORB_PROVIDER_TOKEN='fake-provider'),
-            capture_output=True, text=True, timeout=5)
+        ], env=env, capture_output=True, text=True, timeout=5)
         for secret in ('fake-provider', token):
             self.assertNotIn(secret, result.stdout + result.stderr)
-            for path in self.data.glob('slot.*'):
-                self.assertNotIn(secret, path.read_text())
+            for path in self.data.iterdir():
+                if path.is_file():
+                    self.assertNotIn(secret, path.read_text())
         return result
+
+    def test_invalid_type_never_starts_worker(self):
+        for size in (None, '', 'HA-ADMIN', 'fake-provider'):
+            with self.subTest(size=size):
+                result = self.job('spawn', size=size)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('ORB_TYPE', result.stderr)
+        self.assertEqual(self.server.posts, [])
+
+    def test_resume_requires_original_type_until_delete(self):
+        self.server.options['allow_ha_admin'] = True
+        for orb, size, worker in [('first', 'ha-admin', 'orb_admin'), ('second', 'standard', 'orb_worker')]:
+            result = self.job('spawn', orb, size=size)
+            result.check_returncode()
+            self.assertIn(f'type={size} worker=local_{worker}', result.stderr)
+            self.job('pause', orb).check_returncode()
+        self.server.posts.clear()
+        for orb, changed in [('first', 'standard'), ('second', 'ha-admin')]:
+            result = self.job('spawn', orb, size=changed)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('type changed', result.stderr)
+        self.assertEqual(self.server.posts, [])
+        self.job('spawn', size='ha-admin').check_returncode()
+        self.assertEqual(self.server.admin['state'], 'started')
+        self.job('delete', 'second').check_returncode()
+        self.assertEqual(self.server.admin['state'], 'started')
+        self.job('delete').check_returncode()
+        self.job('spawn', 'second', size='ha-admin').check_returncode()
+        self.job('delete', 'second').check_returncode()
+        self.job('spawn').check_returncode()
 
     def test_admin_requires_opt_in_and_retirement(self):
         self.assertIn('disabled', self.job('spawn', size='ha-admin').stderr)
@@ -138,16 +171,19 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(json.loads(slot.read_text())['orb'], 'first')
         self.server.stop_locked = False
         self.job('spawn', 'second').check_returncode()
+        self.assertIn('type changed', self.job('spawn', 'first').stderr)
         self.assertEqual(self.server.destinations, ['local_orb_admin'] * 2 + ['local_orb_worker'] * 3)
 
     def test_uninstalled_admin_allows_cleanup_and_handoff(self):
         self.server.installed = [{'slug': 'local_orb_worker'}]
         slot = self.data / 'slot.json'
-        for op in ('delete', 'spawn'):
-            slot.write_text('{"orb":"first","admin":true}')
-            self.job(op).check_returncode()
-            if op == 'delete':
-                self.assertFalse(slot.exists())
+        slot.write_text('{"orb":"first","admin":true}')
+        self.assertIn('type changed', self.job('spawn').stderr)
+        self.assertEqual(self.server.posts, [])
+        self.job('delete').check_returncode()
+        self.assertFalse(slot.exists())
+        slot.write_text('{"orb":"first","admin":true}')
+        self.job('spawn', 'second').check_returncode()
         self.assertEqual(self.server.destinations, ['local_orb_worker'] * 3)
 
     def test_provider_stdin(self):
