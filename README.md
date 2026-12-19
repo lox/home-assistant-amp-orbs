@@ -6,7 +6,7 @@ Run one disposable [self-hosted Amp orb](https://ampcode.com/docs/orbs/self-host
 
 1. In Home Assistant, open **Settings → Apps → App store**.
 2. Add `https://github.com/lox/home-assistant-amp-orbs` as a repository.
-3. Install **Amp Orb Provider** and [Amp Orb Worker](orb_worker/DOCS.md). Leave the worker stopped. Follow the [provider setup and smoke test](orb_provider/DOCS.md) to connect Amp. Re-enter the provider token after each provider restart.
+3. Install **Amp Orb Provider** and [Amp Orb Worker](orb_worker/DOCS.md). Leave the worker stopped. Follow the [provider setup and smoke test](orb_provider/DOCS.md) to save a provider token once via **Open Web UI**. Enable **Start on boot** only for the provider.
 
 The ordinary worker can reach the LAN but has no live configuration mount. The optional [Home Assistant admin worker](orb_admin/DOCS.md) gives everyone who can select it control of Core and write access to `/config`, including secrets. Admin dispatch is off by default.
 

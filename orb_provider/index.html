@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Amp Orb Provider</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f3f6f9; --paper: white; --ink: #172b3d; --muted: #526678;
+    --line: #d8e1e8; --blue: #006da1; --green: #087952; --red: #b03036 }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #121a22; --paper: #1c2731; --ink: #f0f6fa; --muted: #b2c3ce; --line: #415362;
+      --blue: #7cd3ff; --green: #66dcaa; --red: #ff9e9e }
+  }
+  * { box-sizing: border-box }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, sans-serif }
+  main { max-width: 572px; margin: clamp(24px, 9vh, 100px) auto; padding: 0 16px }
+  header, .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+  header { margin-bottom: 22px; color: var(--blue) }
+  h1, h2, p { margin: 0 }
+  h1 { font-size: 23px; letter-spacing: -.6px; color: var(--ink) }
+  h2, label { font-size: 16px; font-weight: 650 }
+  article { background: var(--paper); border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 5px 16px #14325108 }
+  section, form { padding: clamp(18px, 4vw, 26px) }
+  form, #confirm { border-top: 1px solid var(--line) }
+  p { color: var(--muted); font-size: 14px; margin-top: 6px }
+  #state { color: var(--blue); display: flex; align-items: center; gap: 10px }
+  #state::before { content: ''; width: 9px; height: 9px; border-radius: 50%; background: currentColor }
+  #state[data-state=connected] { color: var(--green) }
+  #state[data-state=empty] { color: var(--muted) }
+  #state[data-state=offline], #state[data-state=retrying], #error, .danger { color: var(--red) }
+  button, input { border-radius: 10px; font: inherit; border: 1px solid var(--line); background: var(--paper); color: inherit }
+  input { width: 100%; padding: 12px; margin-top: 9px }
+  input::placeholder { color: var(--muted) }
+  button { font-size: 14px; font-weight: 650; padding: 11px 16px; cursor: pointer }
+  .primary { background: var(--blue); color: var(--paper); border-color: transparent }
+  button:hover { filter: brightness(.91) }
+  :focus-visible { outline: 3px solid var(--blue); outline-offset: 3px }
+  button:disabled { opacity: .6; cursor: wait }
+  .row { margin-top: 20px }
+  footer { color: var(--muted); font-size: 13px; padding: 16px 5px }
+</style>
+<main>
+  <header>
+    <svg width="36" height="36" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      <circle cx="18" cy="18" r="12"/><ellipse cx="18" cy="18" rx="18" ry="6" transform="rotate(-35 18 18)"/>
+      <circle cx="18" cy="18" r="3" fill="currentColor"/>
+    </svg>
+    <h1>Amp Orb Provider</h1>
+  </header>
+  <article>
+    <section role="status"><h2 id="state">Checking connection…</h2><p id="detail"></p></section>
+    <form hidden autocomplete="off">
+      <label for="token">Provider token</label>
+      <input type="password" id="token" placeholder="aop_live_…" required autocomplete="off" spellcheck="false" maxlength="4096" aria-describedby="hint error">
+      <p id="hint">Use a provider token from Amp Settings → Orbs. Account keys won’t work here.</p>
+      <p role="alert" id="error"></p>
+      <div class="row">
+        <button id="save" class="primary">Save and connect</button>
+        <button id="remove" class="danger" type="button" hidden>Remove token</button>
+      </div>
+    </form>
+    <section id="confirm" hidden>
+      <h2>Remove the saved token?</h2>
+      <p>This disconnects the provider and stops new jobs. It won’t stop a running worker or revoke the token in Amp.</p>
+      <div class="row"><button id="cancel">Cancel</button><button class="danger" id="forget">Remove and disconnect</button></div>
+    </section>
+  </article>
+  <footer>The provider saves the token in its private storage and excludes it from Home Assistant backups. Workers don’t receive it.</footer>
+</main>
+<script>
+  const $ = selector => document.querySelector(selector)
+  const states = {
+    empty: ['Setup required', 'Add a token to connect this Home Assistant host to Amp.'],
+    connecting: ['Connecting to Amp…', 'Token saved. If this persists, check your network and provider token.'],
+    connected: ['Connected to Amp', 'The provider will reconnect automatically after a restart.'],
+    retrying: ['Connection failed', 'The provider retries every 30 seconds. Check your network and provider token.'],
+    offline: ['Status unavailable', 'Check that the provider app is running. This page will retry.']
+  }
+  let busy = false, version = 0
+  function render(state) {
+    if ($('#state').dataset.state === state) return
+    $('#state').dataset.state = state
+    $('#state').textContent = states[state][0]
+    $('#detail').textContent = states[state][1]
+    if (state === 'offline') return
+    const empty = state === 'empty'
+    $('#remove').hidden = empty
+    $('#save').textContent = empty ? 'Save and connect' : 'Replace and reconnect'
+    $('label').textContent = empty ? 'Provider token' : 'New provider token'
+    if (empty) $('#confirm').hidden = true
+    $('form').hidden = !$('#confirm').hidden
+  }
+  async function refresh() {
+    const current = ++version
+    let state = 'offline'
+    try {
+      const response = await fetch('status', {signal: AbortSignal.timeout(3000)})
+      const value = await response.text()
+      if (response.ok && Object.hasOwn(states, value)) state = value
+    } catch {}
+    if (current === version && !busy) render(state)
+  }
+  async function submit(action) {
+    if (busy) return
+    busy = true
+    $('#error').textContent = ''
+    document.querySelectorAll('button, input').forEach(el => el.disabled = true)
+    try {
+      const response = await fetch(action, {method: 'POST', headers: {'X-Amp-Setup': '1'},
+        body: action === 'save' ? $('#token').value : '', redirect: 'error', signal: AbortSignal.timeout(12000)})
+      if (response.status === 400) $('#error').textContent = 'Enter a provider token starting with aop_live_.'
+      else if (response.status !== 204) throw Error()
+      else render(action === 'save' ? 'connecting' : 'empty')
+    } catch {
+      $('#error').textContent = 'Could not confirm the change. Check the connection status before retrying.'
+    } finally {
+      $('#token').value = ''
+      $('#confirm').hidden = true
+      $('form').hidden = false
+      document.querySelectorAll('button, input').forEach(el => el.disabled = false)
+      busy = false
+      refresh()
+    }
+  }
+  $('form').onsubmit = event => { event.preventDefault(); submit('save') }
+  $('#remove').onclick = () => {
+    $('#token').value = ''
+    $('form').hidden = true
+    $('#confirm').hidden = false
+    $('#cancel').focus()
+  }
+  $('#cancel').onclick = () => { $('#confirm').hidden = true; $('form').hidden = false; $('#remove').focus() }
+  $('#forget').onclick = () => submit('remove')
+  refresh()
+  setInterval(() => { if (!busy) refresh() }, 4000)
+</script>
+</html>
