@@ -4,6 +4,7 @@ Test [self-hosted orbs](https://ampcode.com/docs/orbs/self-hosted) on a spare Ho
 
 ## Before installing
 
+- If Amp Runner is installed, [retire it](../README.md#retire-amp-runner) before starting this provider, even for standard orbs.
 - Use a recent Supervisor with `SUPERVISOR_SOCKET` and `supervisor_api_tcp` support. Keep protection mode on. Allow outbound HTTPS and WebSockets to Amp.
 - The provider holds a long-lived provider token in memory and has Supervisor `manager` access. Treat it as an administrator. Trust every app with manager access: managers can control other apps.
 - The worker has no `/config` mapping, Home Assistant API permission or Supervisor manager role. It does have passwordless sudo inside its container, normal app networking (including LAN reachability), and its own Supervisor socket with basic app access. This is not a sandbox for untrusted workloads. Check Amp secrets, repository setup and integrations before choosing a provider. A workspace provider is available to workspace members.

@@ -5,13 +5,19 @@ Run one disposable [self-hosted Amp orb](https://ampcode.com/docs/orbs/self-host
 ## New installations
 
 1. In Home Assistant, open **Settings → Apps → App store**.
-2. Add `https://github.com/lox/home-assistant-amp-orbs` as a repository.
+2. Add `https://github.com/lox/home-assistant-amp-runner` as a repository.
 3. Install **Amp Orb Provider** and [Amp Orb Worker](orb_worker/DOCS.md). Leave the worker stopped. Follow the [provider setup and smoke test](orb_provider/DOCS.md) to connect Amp. Re-enter the provider token after each provider restart.
 
 The ordinary worker can reach the LAN but has no live configuration mount. The optional [Home Assistant admin worker](orb_admin/DOCS.md) gives everyone who can select it control of Core and write access to `/config`, including secrets. Admin dispatch is off by default.
 
 ## Existing installations
 
-If you installed the orb apps from `lox/home-assistant-amp-runner`, **keep the original repository entry**. GitHub redirects Git fetches. Home Assistant derives app IDs from the configured URL, so adding the new URL creates a separate set of apps. Install all workers and the provider from the same entry.
+**Keep the original repository entry**, even if the GitHub repository changes name. Home Assistant derives app IDs from the configured URL, so adding another URL creates a separate set of apps. Install all workers and the provider from the same entry.
 
-The legacy Amp Runner app is retired. If you still use it, follow the [migration steps](orb_admin/DOCS.md) before enabling admin access.
+### Retire Amp Runner
+
+Removing the old app from the store does not uninstall it. Even if you only need standard orbs, the runner can still start at boot with an Amp account key, Supervisor manager access and writable `/config`.
+
+1. Verify a backup and independent admin access. Pause dependent schedules, let active jobs finish and save any work you need.
+2. Stop and uninstall **Amp Runner** including its data. Revoke its dedicated Amp and screenshot credentials. If a key was shared, move other consumers to replacement credentials before revoking it. Protect backups containing old credentials.
+3. Follow the [provider setup](orb_provider/DOCS.md) and test a standard orb. Only enable the [admin worker](orb_admin/DOCS.md) for trusted users who need live HA access. Update job routing and verify access before resuming schedules.
