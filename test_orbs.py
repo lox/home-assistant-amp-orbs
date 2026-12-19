@@ -1,6 +1,7 @@
 """Exercise the dispatch hook over a local Supervisor socket without Amp or HA."""
 
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
@@ -9,7 +10,11 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
+import time
 import unittest
+from unittest.mock import patch
+
+from orb_provider import run
 
 
 class SupervisorHandler(BaseHTTPRequestHandler):
@@ -186,23 +191,6 @@ class Lifecycle(unittest.TestCase):
         self.job('spawn', 'second').check_returncode()
         self.assertEqual(self.server.destinations, ['local_orb_worker'] * 3)
 
-    def test_provider_stdin(self):
-        amp = self.data / 'amp'
-        amp.write_text('''#!/bin/sh
-test "$*" = 'orb provider /opt/provider/dispatch.py' || exit 2
-test "$AMP_ORB_PROVIDER_TOKEN" = aop_live_sentinel || exit 3
-test /dev/stdin -ef /dev/null || exit 4
-echo connected
-''')
-        amp.chmod(0o700)
-        for token in ('', 'account-sentinel', 'aop_live_sentinel'):
-            result = subprocess.run([sys.executable, 'orb_provider/run.py'],
-                                    env=dict(SUPERVISOR_SOCKET=self.server.server_address, PATH=str(self.data)),
-                                    input=token + '\n', capture_output=True, text=True, timeout=5)
-            self.assertNotIn('sentinel', result.stdout + result.stderr)
-            self.assertEqual(result.returncode, 0 if token == 'aop_live_sentinel' else 1)
-        self.assertIn('connected', result.stdout)
-
     def test_busy_rollback_keeps_original_error(self):
         self.server.lose_start_response = True
         self.assertIn('504', self.job('spawn').stderr)
@@ -242,3 +230,104 @@ echo connected
         self.assertEqual(self.server.posts, [])
         self.job('delete').check_returncode()
         self.assertEqual(self.server.posts, [('stop', b'')])
+
+
+class ProviderSetup(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        data = Path(tmp.name)
+        self.token = data / 'provider-token'
+        self.enterContext(patch.object(run, 'TOKEN', self.token))
+        self.enterContext(patch.dict(run.os.environ, PATH=str(data)))
+        amp = data / 'amp'
+        amp.write_text(f'''#!{sys.executable}
+import os, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+assert sys.argv[1:] == ['orb', 'provider', '--health-address', sys.argv[4], '/opt/provider/dispatch.py']
+assert os.path.samefile('/dev/stdin', '/dev/null')
+token = os.environ['AMP_ORB_PROVIDER_TOKEN']
+assert token in ('aop_live_sentinel', 'aop_live_rotated')
+class Health(BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        self.send_response(200 if self.path == '/readyz' and token == 'aop_live_sentinel' else 503)
+        self.end_headers()
+host, port = sys.argv[4].split(':')
+HTTPServer((host, int(port)), Health).serve_forever()
+''')
+        amp.chmod(0o700)
+        with run.HTTPServer(('127.0.0.1', 0), run.Setup) as probe:
+            self.enterContext(patch.object(run, 'HEALTH', f'127.0.0.1:{probe.server_port}'))
+        self.start()
+
+    def start(self):
+        self.app = self.enterContext(run.Provider(('127.0.0.1', 0), run.Setup))
+        self.addCleanup(self.app.stop)
+        self.app.reconcile()
+
+    def request(self, path, body=None, header=True, expected=200):
+        conn = HTTPConnection(*self.app.server_address, timeout=3)
+        conn.request('GET' if body is None else 'POST', path, body,
+                     {'X-Amp-Setup': '1'} if header else {})
+        with patch.object(self.app, 'verify_request', return_value=True):
+            self.app.handle_request()
+        response = conn.getresponse()
+        content = response.read().decode()
+        conn.close()
+        self.assertEqual(response.status, expected)
+        self.assertEqual(response.getheader('Cache-Control'), 'no-store')
+        self.assertNotIn('sentinel', content)
+        self.assertNotIn('rotated', content)
+        self.app.reconcile()
+        return content
+
+    def connected(self):
+        deadline = time.monotonic() + 3
+        while self.request('/status') != 'connected':
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.02)
+
+    def test_ingress_only(self):
+        self.assertTrue(self.app.verify_request(None, ('172.30.32.2', 1000)))
+        self.assertFalse(self.app.verify_request(None, ('172.30.33.1', 1000)))
+        self.request('/save', 'aop_live_sentinel', header=False, expected=403)
+        self.request('/remove', '', header=False, expected=403)
+        for token in ('', 'account-sentinel', 'aop_live_', 'aop_live_one\ntwo', 'aop_live_' + 'a' * 4096):
+            self.request('/save', token, expected=400)
+        self.assertFalse(self.token.exists())
+        self.assertIsNone(self.app.process)
+
+    def test_save_restart_replace_remove(self):
+        self.assertEqual(self.request('/status'), 'empty')
+        self.request('/save', ' aop_live_sentinel\n', expected=204)
+        self.connected()
+        self.assertEqual(self.token.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.token.read_text(), 'aop_live_sentinel')
+        self.assertIn('type="password"', self.request('/'))
+        self.request('/provider-token', expected=404)
+        self.app.stop()
+        self.start()
+        self.connected()
+        first = self.app.process
+        self.request('/save', 'account-sentinel', expected=400)
+        self.assertIs(self.app.process, first)
+        self.request('/save', 'aop_live_rotated', expected=204)
+        self.assertIsNotNone(first.poll())
+        self.assertEqual(self.token.read_text(), 'aop_live_rotated')
+        self.assertEqual(self.request('/status'), 'connecting')
+        self.app.process.kill()
+        self.app.process.wait(timeout=3)
+        self.app.reconcile()
+        self.assertEqual(self.request('/status'), 'retrying')
+        self.assertIsNone(self.app.process)
+        with patch.object(time, 'monotonic', return_value=time.monotonic() + 31):
+            self.app.reconcile()
+        replacement = self.app.process
+        self.assertIsNotNone(replacement)
+        self.request('/remove', '', expected=204)
+        self.assertIsNotNone(replacement.poll())
+        self.assertFalse(self.token.exists())
+        self.start()
+        self.assertEqual(self.request('/status'), 'empty')
+        self.assertIsNone(self.app.process)

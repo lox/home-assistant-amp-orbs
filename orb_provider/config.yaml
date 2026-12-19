@@ -1,14 +1,16 @@
 name: Amp Orb Provider
-version: 0.0.3
+version: 0.0.4
 slug: orb_provider
 description: Dispatch one disposable Amp orb to the companion worker
 stage: experimental
 arch: [aarch64, amd64]
-boot: manual
+boot: auto
 hassio_api: true
 hassio_role: manager
 supervisor_api_tcp: false
-stdin: true
+ingress: true
+panel_admin: true
+backup_exclude: ['provider-token*']
 options:
   allow_ha_admin: false
 schema:
