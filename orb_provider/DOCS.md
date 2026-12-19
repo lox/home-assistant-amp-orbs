@@ -9,6 +9,12 @@ Test [self-hosted orbs](https://ampcode.com/docs/orbs/self-hosted) on a spare Ho
 - The provider holds a long-lived provider token in memory and has Supervisor `manager` access. Treat it as an administrator. Trust every app with manager access: managers can control other apps.
 - The worker has no `/config` mapping, Home Assistant API permission or Supervisor manager role. It does have passwordless sudo inside its container, normal app networking (including LAN reachability), and its own Supervisor socket with basic app access. This is not a sandbox for untrusted workloads. Check Amp secrets, repository setup and integrations before choosing a provider. A workspace provider is available to workspace members.
 
+## Orb types and upgrades
+
+From provider 0.0.3, add `standard` as the default orb type in Amp Settings → Orbs → Edit provider, even for standard-only installations. Configure it before upgrading. A missing or unknown type now stops the spawn instead of starting the ordinary worker. After upgrading, supply the provider token again as in step 3 below.
+
+The provider logs the requested supported type and target worker, and rejects a type change for the same orb ID until Amp sends `delete`. Pausing or archiving keeps that binding. Older paused orbs have no saved type: their first accepted spawn after upgrade establishes it. For a mismatch, check the thread's type in Amp and the spawn output. Start a fresh thread with the intended type if needed. Never make `ha-admin` the default.
+
 ## Optional Home Assistant access
 
 Leave `allow_ha_admin` off for ordinary use. Only the `ha-admin` orb type with this option enabled can start the separate [admin worker](https://github.com/lox/home-assistant-amp-orbs/blob/main/orb_admin/DOCS.md). Follow its migration instructions before enabling it. Both workers share one slot. Disabling the option blocks future admin starts, but does not stop an active worker.
@@ -16,7 +22,7 @@ Leave `allow_ha_admin` off for ordinary use. Only the `ha-admin` orb type with t
 ## Smoke test
 
 1. Install **Amp Orb Worker** and **Amp Orb Provider** from the same repository in Settings → Apps. Leave both on manual start, with watchdog off. Do not start the worker yourself.
-2. In [Amp Settings → Orbs](https://ampcode.com/settings/orbs), add a personal provider for the first test. Keep the built-in default. For a shared Space later, use a workspace provider instead. Run only one provider per token.
+2. In [Amp Settings → Orbs](https://ampcode.com/settings/orbs), add a personal provider for the first test. Set its default type to `standard` and keep built-in orbs as your account default. For a shared Space later, use a workspace provider instead. Run only one provider per token.
 3. Start the provider. Wait for `Waiting for the provider token on stdin` in its log. From a trusted admin terminal app with Bash, curl, manager access and `SUPERVISOR_SOCKET`, run the following after replacing `REPO_orb_provider` with the provider's exact slug from its app URL. Enter the provider token (`aop_live_…`) at the hidden prompt. Never use an account key or paste a token into app options, automations or chat. Supervisor can log options even for password fields.
 
    ```bash

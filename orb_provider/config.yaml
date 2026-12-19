@@ -1,5 +1,5 @@
 name: Amp Orb Provider
-version: 0.0.2
+version: 0.0.3
 slug: orb_provider
 description: Dispatch one disposable Amp orb to the companion worker
 stage: experimental
