@@ -234,6 +234,8 @@ class ProviderSetup(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         data = Path(tmp.name)
         self.token = data / 'provider-token'
+        self.options = data / 'options.json'
+        self.options.write_text('{"admin_only":false}')
         self.enterContext(patch.object(run, 'TOKEN', self.token))
         self.enterContext(patch.dict(run.os.environ, PATH=str(data)))
         amp = data / 'amp'
@@ -291,6 +293,18 @@ HTTPServer((host, int(port)), Health).serve_forever()
         self.request('/remove', '', header=False, expected=403)
         for token in ('', 'account-sentinel', 'aop_live_', 'aop_live_one\ntwo', 'aop_live_' + 'a' * 4096):
             self.request('/save', token, expected=400)
+        self.assertFalse(self.token.exists())
+        self.assertIsNone(self.app.process)
+
+    def test_token_change_requires_disabling_admin(self):
+        self.request('/save', 'aop_live_sentinel', expected=204)
+        self.connected()
+        self.options.write_text('{"admin_only":true}')
+        self.request('/save', 'aop_live_rotated', expected=409)
+        self.assertEqual(self.token.read_text(), 'aop_live_sentinel')
+        self.assertEqual(self.request('/status'), 'connected')
+        self.request('/remove', '', expected=204)
+        self.request('/save', 'aop_live_rotated', expected=409)
         self.assertFalse(self.token.exists())
         self.assertIsNone(self.app.process)
 

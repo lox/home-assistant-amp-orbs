@@ -2,6 +2,7 @@
 
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
 import os
 from pathlib import Path
 import re
@@ -113,6 +114,9 @@ class Setup(BaseHTTPRequestHandler):
                 token = body.strip()
                 if len(body) != int(length) or not re.fullmatch(rb'aop_live_[!-~]+', token):
                     return self.reply(400)
+                # Never carry admin approval over to a different provider queue.
+                if json.loads(TOKEN.with_name('options.json').read_text()).get('admin_only') is not False:
+                    return self.reply(409)
                 save_token(token)
             elif self.path == '/remove':
                 TOKEN.unlink(missing_ok=True)
