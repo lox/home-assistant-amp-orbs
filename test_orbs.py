@@ -1,7 +1,7 @@
 """Exercise the dispatch hook over a local Supervisor socket without Amp or HA."""
 
 from concurrent.futures import ThreadPoolExecutor
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler
 import hashlib
 import json
@@ -303,7 +303,7 @@ HTTPServer((host, int(port)), Health).serve_forever()
         self.options['admin_only'] = True
         self.request('/save', 'aop_live_rotated', expected=409)
         self.supervisor.assert_called_with('self/info', timeout=5)
-        self.supervisor.side_effect = SystemExit('Supervisor unavailable')
+        self.supervisor.side_effect = HTTPException('Supervisor unavailable')
         self.request('/save', 'aop_live_rotated', expected=503)
         self.supervisor.side_effect = None
         self.assertEqual(self.token.read_text(), 'aop_live_sentinel')

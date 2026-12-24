@@ -25,10 +25,10 @@ def request(path, body=None, timeout=40):
         conn.request('GET' if body is None else 'POST', '/addons/' + path if path else '/addons', body)
         response = conn.getresponse()
         if response.status != 200:
-            raise SystemExit(f'Supervisor {path}: HTTP {response.status}')
+            raise http.client.HTTPException(f'Supervisor {path}: HTTP {response.status}')
         envelope = json.load(response)
         if envelope['result'] != 'ok':
-            raise SystemExit(f'Supervisor rejected {path}')
+            raise http.client.HTTPException(f'Supervisor rejected {path}')
         return envelope.get('data')
     finally:
         conn.close()
@@ -116,7 +116,7 @@ def dispatch(data):
             try:
                 request(worker + 'stop', b'', timeout=max(1, deadline - time.monotonic()))
                 break
-            except (SystemExit, OSError, http.client.HTTPException, ValueError):
+            except (OSError, http.client.HTTPException, ValueError):
                 time.sleep(1)
         else:
             print('Rollback failed; check the worker manually', file=sys.stderr)
@@ -130,4 +130,7 @@ def main(data):
 
 
 if __name__ == '__main__':
-    main(Path('/data'))
+    try:
+        main(Path('/data'))
+    except http.client.HTTPException as error:
+        raise SystemExit(str(error)) from None

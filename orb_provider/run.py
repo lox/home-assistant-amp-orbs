@@ -121,7 +121,7 @@ class Setup(BaseHTTPRequestHandler):
                 # Never carry admin approval over to a different provider queue.
                 try:
                     options = request('self/info', timeout=5)['options']
-                except (SystemExit, http.client.HTTPException, ValueError, KeyError, TypeError):
+                except (http.client.HTTPException, ValueError, KeyError, TypeError):
                     return self.reply(503)
                 if options.get('admin_only') is not False:
                     return self.reply(409)
