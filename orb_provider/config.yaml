@@ -1,7 +1,7 @@
 name: Amp Orb Provider
-version: 0.0.4
+version: 0.0.5
 slug: orb_provider
-description: Dispatch one disposable Amp orb to the companion worker
+description: Run one trusted Amp orb with Home Assistant admin access
 stage: experimental
 arch: [aarch64, amd64]
 boot: auto
@@ -12,6 +12,6 @@ ingress: true
 panel_admin: true
 backup_exclude: ['provider-token*']
 options:
-  allow_ha_admin: false
+  admin_only: false
 schema:
-  allow_ha_admin: bool
+  admin_only: bool
