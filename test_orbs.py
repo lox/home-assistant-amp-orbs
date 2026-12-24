@@ -234,8 +234,8 @@ class ProviderSetup(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         data = Path(tmp.name)
         self.token = data / 'provider-token'
-        self.options = data / 'options.json'
-        self.options.write_text('{"admin_only":false}')
+        self.options = {'admin_only': False}
+        self.supervisor = self.enterContext(patch.object(run, 'request', return_value={'options': self.options}))
         self.enterContext(patch.object(run, 'TOKEN', self.token))
         self.enterContext(patch.dict(run.os.environ, PATH=str(data)))
         amp = data / 'amp'
@@ -299,8 +299,13 @@ HTTPServer((host, int(port)), Health).serve_forever()
     def test_token_change_requires_disabling_admin(self):
         self.request('/save', 'aop_live_sentinel', expected=204)
         self.connected()
-        self.options.write_text('{"admin_only":true}')
+        self.token.with_name('options.json').write_text('{"admin_only":false}')
+        self.options['admin_only'] = True
         self.request('/save', 'aop_live_rotated', expected=409)
+        self.supervisor.assert_called_with('self/info', timeout=5)
+        self.supervisor.side_effect = SystemExit('Supervisor unavailable')
+        self.request('/save', 'aop_live_rotated', expected=503)
+        self.supervisor.side_effect = None
         self.assertEqual(self.token.read_text(), 'aop_live_sentinel')
         self.assertEqual(self.request('/status'), 'connected')
         self.request('/remove', '', expected=204)
