@@ -1,8 +1,9 @@
 """Exercise the dispatch hook over a local Supervisor socket without Amp or HA."""
 
 from concurrent.futures import ThreadPoolExecutor
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler
+import hashlib
 import json
 from pathlib import Path
 from socketserver import UnixStreamServer
@@ -51,10 +52,10 @@ class SupervisorHandler(BaseHTTPRequestHandler):
             self.send_error(503)
             return
         if action == 'start' and self.server.lose_start_response:
-            self.server.worker['state'] = 'started'
+            worker['state'] = 'started'
             self.send_error(504)
             return
-        if action == 'stop' and self.server.lose_start_response and self.server.worker['state'] == 'started':
+        if action == 'stop' and self.server.lose_start_response and worker['state'] == 'started':
             self.server.lose_start_response = False
             self.send_error(409)
             return
@@ -73,8 +74,8 @@ class Lifecycle(unittest.TestCase):
                                   hassio_api=False, homeassistant_api=False)
         self.server.admin = dict(self.server.worker, hassio_api=True, homeassistant_api=True,
                                  hassio_role='homeassistant')
-        self.server.options = {}
-        self.server.installed = [{'slug': 'local_orb_worker'}, {'slug': 'local_orb_admin'}]
+        self.server.options = {'admin_only': True}
+        self.server.installed = [{'slug': 'local_orb_admin'}]
         self.server.stop_locked = False
         self.server.destinations = []
         self.server.posts = []
@@ -84,7 +85,7 @@ class Lifecycle(unittest.TestCase):
         Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
         self.addCleanup(self.server.shutdown)
 
-    def job(self, op, orb='first', token='fake-thread', size='standard'):
+    def job(self, op, orb='first', token='fake-thread', size=None):
         env = dict(SUPERVISOR_SOCKET=self.server.server_address, ORB_OPERATION=op,
                    ORB_ID=orb, ORB_TOKEN=token, AMP_ORB_PROVIDER_TOKEN='fake-provider')
         if op == 'spawn' and size is not None:
@@ -102,38 +103,36 @@ class Lifecycle(unittest.TestCase):
         return result
 
     def test_invalid_type_never_starts_worker(self):
-        for size in (None, '', 'HA-ADMIN', 'fake-provider'):
+        for size in ('standard', 'HA-ADMIN', 'fake-provider'):
             with self.subTest(size=size):
                 result = self.job('spawn', size=size)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('ORB_TYPE', result.stderr)
         self.assertEqual(self.server.posts, [])
 
-    def test_resume_requires_original_type_until_delete(self):
-        self.server.options['allow_ha_admin'] = True
-        for orb, size, worker in [('first', 'ha-admin', 'orb_admin'), ('second', 'standard', 'orb_worker')]:
-            result = self.job('spawn', orb, size=size)
-            result.check_returncode()
-            self.assertIn(f'type={size} worker=local_{worker}', result.stderr)
-            self.job('pause', orb).check_returncode()
-        self.server.posts.clear()
-        for orb, changed in [('first', 'standard'), ('second', 'ha-admin')]:
-            result = self.job('spawn', orb, size=changed)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn('type changed', result.stderr)
-        self.assertEqual(self.server.posts, [])
+    def test_admin_resume_without_type(self):
+        binding = self.data / ('type-' + hashlib.sha256(b'first').hexdigest())
+        binding.write_text('ha-admin')
         self.job('spawn', size='ha-admin').check_returncode()
-        self.assertEqual(self.server.admin['state'], 'started')
-        self.job('delete', 'second').check_returncode()
-        self.assertEqual(self.server.admin['state'], 'started')
-        self.job('delete').check_returncode()
-        self.job('spawn', 'second', size='ha-admin').check_returncode()
-        self.job('delete', 'second').check_returncode()
+        self.job('pause').check_returncode()
         self.job('spawn').check_returncode()
+        self.assertEqual(self.server.destinations, ['local_orb_admin'] * 7)
+        self.assertEqual(self.server.admin['state'], 'started')
+
+    def test_never_promote_paused_standard_orb(self):
+        binding = self.data / ('type-' + hashlib.sha256(b'first').hexdigest())
+        binding.write_text('standard')
+        for size in (None, '', 'ha-admin'):
+            self.assertIn('Refusing', self.job('spawn', size=size).stderr)
+            self.job('delete').check_returncode()
+        self.assertEqual(self.server.posts, [])
 
     def test_admin_requires_opt_in_and_retirement(self):
-        self.assertIn('disabled', self.job('spawn', size='ha-admin').stderr)
-        self.server.options['allow_ha_admin'] = True
+        self.server.options = {'allow_ha_admin': True}
+        self.assertIn('disabled', self.job('spawn').stderr)
+        self.server.options = {'admin_only': True}
+        self.server.installed.append({'slug': 'local_orb_worker'})
+        self.assertIn('Retire', self.job('spawn').stderr)
         self.server.installed = [{'slug': 'ab052016_amp_runner', 'state': 'stopped'}]
         self.assertIn('Retire', self.job('spawn', size='ha-admin').stderr)
         self.server.installed = []
@@ -146,7 +145,6 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(self.server.posts, [])
 
     def test_admin_slot_survives_option_change(self):
-        self.server.options['allow_ha_admin'] = True
         self.job('spawn').check_returncode()
         self.assertIn('busy', self.job('spawn', 'second', size='ha-admin').stderr)
         self.job('pause').check_returncode()
@@ -155,18 +153,20 @@ class Lifecycle(unittest.TestCase):
         self.job('delete').check_returncode()
         self.server.options.clear()
         self.job('pause', 'second').check_returncode()
-        self.assertEqual(self.server.destinations, ['local_orb_worker'] * 4 + ['local_orb_admin'] * 4)
+        self.assertEqual(self.server.destinations, ['local_orb_admin'] * 8)
         self.assertEqual(self.server.admin['state'], 'stopped')
 
-    def test_upgrade_retry_keeps_running_worker(self):
-        self.job('spawn').check_returncode()
+    def test_upgrade_legacy_slot_can_only_stop(self):
         slot = self.data / 'slot.json'
-        old = json.loads(slot.read_text())
-        del old['admin']
-        slot.write_text(json.dumps(old))
-        self.server.posts.clear()
-        self.job('spawn').check_returncode()
-        self.assertEqual(self.server.posts, [])
+        slot.write_text('{"orb":"first"}')
+        self.server.installed.append({'slug': 'local_orb_worker'})
+        self.server.worker['state'] = 'started'
+        self.job('pause').check_returncode()
+        self.assertEqual(self.server.destinations, ['local_orb_worker'])
+        self.assertEqual(self.server.worker['state'], 'stopped')
+        self.server.installed.pop()
+        self.assertIn('Refusing', self.job('spawn').stderr)
+        self.assertEqual(self.server.posts, [('stop', b'')])
 
     def test_handoff_requires_acknowledged_stop(self):
         slot = self.data / 'slot.json'
@@ -176,25 +176,21 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(json.loads(slot.read_text())['orb'], 'first')
         self.server.stop_locked = False
         self.job('spawn', 'second').check_returncode()
-        self.assertIn('type changed', self.job('spawn', 'first').stderr)
-        self.assertEqual(self.server.destinations, ['local_orb_admin'] * 2 + ['local_orb_worker'] * 3)
+        self.assertIn('busy', self.job('spawn', 'first').stderr)
+        self.assertEqual(self.server.destinations, ['local_orb_admin'] * 4)
 
-    def test_uninstalled_admin_allows_cleanup_and_handoff(self):
-        self.server.installed = [{'slug': 'local_orb_worker'}]
+    def test_uninstalled_admin_allows_cleanup(self):
+        self.server.installed = []
         slot = self.data / 'slot.json'
         slot.write_text('{"orb":"first","admin":true}')
-        self.assertIn('type changed', self.job('spawn').stderr)
-        self.assertEqual(self.server.posts, [])
         self.job('delete').check_returncode()
         self.assertFalse(slot.exists())
-        slot.write_text('{"orb":"first","admin":true}')
-        self.job('spawn', 'second').check_returncode()
-        self.assertEqual(self.server.destinations, ['local_orb_worker'] * 3)
+        self.assertEqual(self.server.posts, [])
 
     def test_busy_rollback_keeps_original_error(self):
         self.server.lose_start_response = True
         self.assertIn('504', self.job('spawn').stderr)
-        self.assertEqual(self.server.worker['state'], 'stopped')
+        self.assertEqual(self.server.admin['state'], 'stopped')
         self.assertEqual([action for action, _ in self.server.posts], ['stop', 'start', 'stop', 'stop'])
 
     def test_cold_resume_and_late_delete(self):
@@ -204,7 +200,7 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(self.server.posts, cycle * 2)
         self.job('spawn', 'second').check_returncode()
         self.job('delete').check_returncode()
-        self.assertEqual(self.server.worker['state'], 'started')
+        self.assertEqual(self.server.admin['state'], 'started')
 
     def test_parallel_spawns(self):
         with ThreadPoolExecutor(2) as pool:
@@ -216,7 +212,7 @@ class Lifecycle(unittest.TestCase):
     def test_failed_handoff_and_replacement(self):
         self.server.fail_stdin = True
         self.assertIn('503', self.job('spawn').stderr)
-        self.assertEqual(self.server.worker['state'], 'stopped')
+        self.assertEqual(self.server.admin['state'], 'stopped')
         self.server.fail_stdin = False
         self.job('spawn').check_returncode()
         self.job('spawn', token='replacement').check_returncode()
@@ -225,7 +221,7 @@ class Lifecycle(unittest.TestCase):
     def test_reject_unsafe_worker(self):
         self.job('spawn').check_returncode()
         self.server.posts.clear()
-        self.server.worker['hassio_api'] = True
+        self.server.admin['stdin'] = False
         self.assertNotEqual(self.job('spawn').returncode, 0)
         self.assertEqual(self.server.posts, [])
         self.job('delete').check_returncode()
@@ -238,6 +234,8 @@ class ProviderSetup(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         data = Path(tmp.name)
         self.token = data / 'provider-token'
+        self.options = {'admin_only': False}
+        self.supervisor = self.enterContext(patch.object(run, 'request', return_value={'options': self.options}))
         self.enterContext(patch.object(run, 'TOKEN', self.token))
         self.enterContext(patch.dict(run.os.environ, PATH=str(data)))
         amp = data / 'amp'
@@ -295,6 +293,23 @@ HTTPServer((host, int(port)), Health).serve_forever()
         self.request('/remove', '', header=False, expected=403)
         for token in ('', 'account-sentinel', 'aop_live_', 'aop_live_one\ntwo', 'aop_live_' + 'a' * 4096):
             self.request('/save', token, expected=400)
+        self.assertFalse(self.token.exists())
+        self.assertIsNone(self.app.process)
+
+    def test_token_change_requires_disabling_admin(self):
+        self.request('/save', 'aop_live_sentinel', expected=204)
+        self.connected()
+        self.token.with_name('options.json').write_text('{"admin_only":false}')
+        self.options['admin_only'] = True
+        self.request('/save', 'aop_live_rotated', expected=409)
+        self.supervisor.assert_called_with('self/info', timeout=5)
+        self.supervisor.side_effect = HTTPException('Supervisor unavailable')
+        self.request('/save', 'aop_live_rotated', expected=503)
+        self.supervisor.side_effect = None
+        self.assertEqual(self.token.read_text(), 'aop_live_sentinel')
+        self.assertEqual(self.request('/status'), 'connected')
+        self.request('/remove', '', expected=204)
+        self.request('/save', 'aop_live_rotated', expected=409)
         self.assertFalse(self.token.exists())
         self.assertIsNone(self.app.process)
 

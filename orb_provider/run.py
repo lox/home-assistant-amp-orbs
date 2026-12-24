@@ -11,6 +11,11 @@ import sys
 import tempfile
 import time
 
+if __package__:
+    from .dispatch import request
+else:
+    from dispatch import request
+
 
 TOKEN = Path('/data/provider-token')
 HEALTH = '127.0.0.1:8098'
@@ -113,6 +118,13 @@ class Setup(BaseHTTPRequestHandler):
                 token = body.strip()
                 if len(body) != int(length) or not re.fullmatch(rb'aop_live_[!-~]+', token):
                     return self.reply(400)
+                # Never carry admin approval over to a different provider queue.
+                try:
+                    options = request('self/info', timeout=5)['options']
+                except (http.client.HTTPException, ValueError, KeyError, TypeError):
+                    return self.reply(503)
+                if options.get('admin_only') is not False:
+                    return self.reply(409)
                 save_token(token)
             elif self.path == '/remove':
                 TOKEN.unlink(missing_ok=True)

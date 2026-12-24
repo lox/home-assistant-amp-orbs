@@ -25,10 +25,10 @@ def request(path, body=None, timeout=40):
         conn.request('GET' if body is None else 'POST', '/addons/' + path if path else '/addons', body)
         response = conn.getresponse()
         if response.status != 200:
-            raise SystemExit(f'Supervisor {path}: HTTP {response.status}')
+            raise http.client.HTTPException(f'Supervisor {path}: HTTP {response.status}')
         envelope = json.load(response)
         if envelope['result'] != 'ok':
-            raise SystemExit(f'Supervisor rejected {path}')
+            raise http.client.HTTPException(f'Supervisor rejected {path}')
         return envelope.get('data')
     finally:
         conn.close()
@@ -46,17 +46,11 @@ def dispatch(data):
 
     slot = data / 'slot.json'
     owner = json.loads(slot.read_text()) if slot.exists() else {}
-    # Keep type bindings across pauses, independently of the single active slot.
-    binding = type_file(data, orb)
-    if owner:
-        owner.setdefault('admin', False)
-        # Preserve the active slot when upgrading from a provider without bindings.
-        previous_type = type_file(data, owner['orb'])
-        if not previous_type.exists():
-            previous_type.write_text('ha-admin' if owner['admin'] else 'standard')
+    # Pre-binding versions recorded only the active slot. Never promote that orb,
+    # even after pause or idle cleanup (the same ID can come back after delete).
+    if owner and owner.get('admin') is not True:
+        type_file(data, owner['orb']).write_text('standard')
     if operation != 'spawn' and owner.get('orb') != orb:
-        if operation == 'delete':
-            binding.unlink(missing_ok=True)
         return  # A late pause/delete must never stop a different thread.
 
     provider = request('self/info')
@@ -64,45 +58,32 @@ def dispatch(data):
     if not slug.endswith('_orb_provider'):
         raise SystemExit('Unexpected provider slug')
     prefix = slug.removesuffix('_orb_provider')
-    size = os.environ.get('ORB_TYPE') if operation == 'spawn' else None
-    admin = size == 'ha-admin'
-    worker = prefix + ('_orb_admin/' if admin else '_orb_worker/')
-    if operation == 'spawn':
-        if size not in ('standard', 'ha-admin'):
-            reason = 'missing' if not size else 'unknown'
-            raise SystemExit(f'ORB_TYPE {reason}; expected standard or ha-admin, no worker selected')
-        print(f'spawn type={size} worker={worker.rstrip("/")}', file=sys.stderr)
-        if binding.exists() and binding.read_text() != size:
-            raise SystemExit('Orb type changed; refusing to switch workers before delete')
-    if admin and provider['options'].get('allow_ha_admin') is not True:
-        raise SystemExit('Home Assistant admin dispatch is disabled')
-    release = operation != 'spawn' or (owner and owner['admin'] != admin)
-    if admin or release:
-        installed = {app['slug'] for app in request('')['addons']}
-        if admin and any(name.endswith('_amp_runner') for name in installed):
-            raise SystemExit('Retire Amp Runner and revoke its key before admin dispatch')
-    if release:
-        previous = prefix + ('_orb_admin' if owner['admin'] else '_orb_worker')
+    installed = {app['slug'] for app in request('')['addons']}
+    if operation != 'spawn':
+        previous = prefix + ('_orb_admin' if owner.get('admin') is True else '_orb_worker')
         if previous in installed:
-            if operation == 'spawn' and request(previous + '/info')['state'] != 'stopped':
-                raise SystemExit('Worker busy; pause the active orb first')
-            # A pending start can still report stopped. Require Supervisor's job lock.
             request(previous + '/stop', b'')
         slot.unlink()
-        if operation == 'delete':
-            binding.unlink(missing_ok=True)
-        if operation != 'spawn':
-            return
-        owner = {}
+        return
 
+    if provider['options'].get('admin_only') is not True:
+        raise SystemExit('Admin-only dispatch disabled; follow the provider migration guide')
+    if os.environ.get('ORB_TYPE') not in (None, '', 'ha-admin'):
+        raise SystemExit('Unsupported ORB_TYPE; use a dedicated provider without orb types')
+    binding = type_file(data, orb)
+    if binding.exists() and binding.read_text() != 'ha-admin':
+        raise SystemExit('Refusing to promote a legacy worker to admin')
+    if any(name.endswith('_amp_runner') for name in installed):
+        raise SystemExit('Retire Amp Runner and revoke its key before admin dispatch')
+    if prefix + '_orb_worker' in installed:
+        raise SystemExit('Retire the standard worker before admin-only dispatch')
+
+    worker = prefix + '_orb_admin/'
     info = request(worker + 'info')
     if not info['stdin'] or not info['protected'] or info['docker_api']:
         raise SystemExit('Expected a protected worker with stdin and no Docker API')
-    if admin:
-        if not info['hassio_api'] or not info['homeassistant_api'] or info['hassio_role'] != 'homeassistant':
-            raise SystemExit('Expected the Home Assistant Core worker')
-    elif info['hassio_api'] or info['homeassistant_api']:
-        raise SystemExit('Expected the protected worker without HA API permissions')
+    if not info['hassio_api'] or not info['homeassistant_api'] or info['hassio_role'] != 'homeassistant':
+        raise SystemExit('Expected the Home Assistant Core worker')
     state = info['state']
     if state not in ('started', 'stopped', 'error'):
         raise SystemExit('Worker unavailable or transitioning')
@@ -110,20 +91,18 @@ def dispatch(data):
     token = os.environ['ORB_TOKEN'].encode()
     if not token or b'\n' in token or b'\r' in token:
         raise SystemExit('Invalid bootstrap input')
-    job = {'orb': orb, 'admin': admin, 'digest': hashlib.sha256(token).hexdigest()}
+    job = {'orb': orb, 'admin': True, 'digest': hashlib.sha256(token).hexdigest()}
     if state == 'started':
         if owner.get('orb') != orb:
             raise SystemExit('Worker busy; pause the active orb first')
         if owner == job:
             return
 
-    if not binding.exists():
-        binding.write_text(size)
-
+    print(f'spawn worker={worker.rstrip("/")}', file=sys.stderr)
     # Recreate even an exited container. Never send a fresh token to an old process.
     request(worker + 'stop', b'')
     pending = data / 'slot.tmp'
-    pending.write_text(json.dumps({'orb': orb, 'admin': admin}))
+    pending.write_text(json.dumps({'orb': orb, 'admin': True}))
     pending.replace(slot)
     try:
         request(worker + 'start', b'')
@@ -137,7 +116,7 @@ def dispatch(data):
             try:
                 request(worker + 'stop', b'', timeout=max(1, deadline - time.monotonic()))
                 break
-            except (SystemExit, OSError, http.client.HTTPException, ValueError):
+            except (OSError, http.client.HTTPException, ValueError):
                 time.sleep(1)
         else:
             print('Rollback failed; check the worker manually', file=sys.stderr)
@@ -151,4 +130,7 @@ def main(data):
 
 
 if __name__ == '__main__':
-    main(Path('/data'))
+    try:
+        main(Path('/data'))
+    except http.client.HTTPException as error:
+        raise SystemExit(str(error)) from None

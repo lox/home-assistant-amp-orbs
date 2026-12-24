@@ -108,6 +108,7 @@
       const response = await fetch(action, {method: 'POST', headers: {'X-Amp-Setup': '1'},
         body: action === 'save' ? $('#token').value : '', redirect: 'error', signal: AbortSignal.timeout(12000)})
       if (response.status === 400) $('#error').textContent = 'Enter a provider token starting with aop_live_.'
+      else if (response.status === 409) $('#error').textContent = 'Token unchanged. Turn off admin_only in the app configuration and restart the provider before saving a token.'
       else if (response.status !== 204) throw Error()
       else render(action === 'save' ? 'connecting' : 'empty')
     } catch {

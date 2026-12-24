@@ -6,7 +6,7 @@ steps:
     plugins:
       - mise#v1.1.6: ~
     commands:
-      - shellcheck orb_worker/run.sh orb_admin/run.sh orb_admin/ha .buildkite/test-orbs
+      - shellcheck orb_admin/run.sh orb_admin/ha .buildkite/test-orbs
       - python3 -B -m unittest -v test_orbs
     timeout_in_minutes: 5
 
